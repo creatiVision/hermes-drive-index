@@ -69,9 +69,50 @@
         background: rgba(30, 41, 59, 0.65) !important;
         border-color: #475569 !important;
       }
+      .auto-org-stepper {
+        display: grid !important;
+        grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)) !important;
+        gap: 0.65rem !important;
+        width: 100% !important;
+      }
+      .auto-org-step-card {
+        min-width: 0 !important;
+        padding: 0.7rem 0.75rem !important;
+        gap: 0.55rem !important;
+      }
+      .auto-org-step-info {
+        min-width: 0 !important;
+        overflow: hidden !important;
+      }
+      .auto-org-step-name, .auto-org-step-subtitle {
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .auto-org-stats-grid {
+        display: grid !important;
+        grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)) !important;
+        gap: 0.75rem !important;
+      }
+      .auto-org-top-toolbar {
+        justify-content: flex-start !important;
+        gap: 0.45rem !important;
+      }
+      .auto-org-config-btn {
+        padding: 0.42rem 0.7rem !important;
+        font-size: 0.8125rem !important;
+      }
+      .auto-org-f2g-hud {
+        right: 1rem !important;
+        background: rgba(15, 23, 42, 0.92) !important;
+        backdrop-filter: blur(10px) !important;
+        border: 1px solid rgba(71, 85, 105, 0.75) !important;
+        border-radius: 0.6rem !important;
+        padding: 0.6rem 0.75rem !important;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6) !important;
+      }
       .auto-org-suggested-grid {
         display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
         gap: 1rem;
       }
       .auto-org-suggested-card {
@@ -82,6 +123,8 @@
         display: flex;
         flex-direction: column;
         gap: 0.6rem;
+        min-width: 0;
+        overflow: hidden;
         transition: all 0.15s ease;
       }
       .auto-org-suggested-card:hover {
@@ -6849,12 +6892,17 @@ const newPanY = mouseY - (mouseY - transformRef.current.panY) * (newScale / tran
             h("span", null, "📁 Auto-Organizer"),
             stats && stats.db_connected ?
               h("span", { className: "auto-org-badge auto-org-badge-green" }, "✓ PostgreSQL 16 + pgvector") :
-              h("span", { className: "auto-org-badge auto-org-badge-yellow" }, "Verbinde..."),
+              stats ?
+                h("span", {
+                  className: "auto-org-badge auto-org-badge-yellow",
+                  title: "PostgreSQL-Datenbank ist aktuell nicht verbunden — Plugin läuft im lokalen/In-Memory-Modus."
+                }, "⚠ DB Offline (Lokal-Modus)") :
+                h("span", { className: "auto-org-badge auto-org-badge-yellow" }, "Verbinde..."),
             mountData && mountData.in_container &&
               h("span", { className: "auto-org-badge auto-org-badge-blue" }, "🐳 Docker Jail Aktiv")
           ),
           h("div", { className: "auto-org-subtitle" },
-            "Geführter 4-Stufen-Workflow: Quelle & Ist-Stand → Organisationssystem & Baum-Freigabe → Filter-Regeln & Zuordnung → Simulation & Reorganisation."
+            "Geführter 5-Stufen-Workflow: Quelle & Ist-Stand → Organisationssystem & Freigabe → Filter-Regeln → Simulation → Google Drive Sync."
           )
         ),
         // Top Toolbar Config Buttons
@@ -7567,7 +7615,7 @@ const newPanY = mouseY - (mouseY - transformRef.current.panY) * (newScale / tran
               "Schnellauswahl zur gezielten Analyse & Regel-Erstellung"
             )
           ),
-          h("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: "0.75rem" } },
+          h("div", { style: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(230px, 1fr))", gap: "0.75rem" } },
             [
               { name: "Downloads", path: "/home/mb/Downloads", icon: "⬇️", desc: "Sammelort für Webinhalte & Rechnungen" },
               { name: "Schreibtisch", path: "/home/mb/Schreibtisch", icon: "🖥️", desc: "Temporäre Arbeitsdateien & Notizen" },
@@ -7583,18 +7631,20 @@ const newPanY = mouseY - (mouseY - transformRef.current.panY) * (newScale / tran
                   padding: "0.85rem 1rem",
                   display: "flex",
                   flexDirection: "column",
-                  gap: "0.4rem"
+                  gap: "0.45rem",
+                  minWidth: 0
                 }
               },
-                h("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center" } },
-                  h("span", { style: { fontWeight: 600, color: "#ffffff" } }, `${src.icon} ${src.name}`),
+                h("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" } },
+                  h("span", { style: { fontWeight: 600, color: "#ffffff", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, `${src.icon} ${src.name}`),
                   h("button", {
                     type: "button",
                     className: "auto-org-pill-btn",
+                    style: { flexShrink: 0, whiteSpace: "nowrap" },
                     onClick: () => handleSetRuleSource(src.path)
-                  }, "Als Quelle wählen →")
+                  }, "Auswählen →")
                 ),
-                h("div", { style: { fontFamily: "monospace", fontSize: "0.75rem", color: "#93c5fd" } }, src.path),
+                h("div", { style: { fontFamily: "monospace", fontSize: "0.75rem", color: "#93c5fd", overflowWrap: "anywhere" } }, src.path),
                 h("div", { style: { fontSize: "0.75rem", color: "#94a3b8" } }, src.desc)
               )
             )
@@ -10584,7 +10634,12 @@ const newPanY = mouseY - (mouseY - transformRef.current.panY) * (newScale / tran
     }, []);
 
     if (!stats) return null;
+    const isOffline = stats.db_connected === false;
     const hasAnomalies = stats.open_anomalies > 0;
+    const dotColor = isOffline ? "#f59e0b" : (hasAnomalies ? "#facc15" : "#4ade80");
+    const label = isOffline
+      ? "Lokal-Modus"
+      : (hasAnomalies ? `${stats.open_anomalies} offen` : "Sauber");
     return h("div", {
       style: {
         display: "inline-flex",
@@ -10592,17 +10647,18 @@ const newPanY = mouseY - (mouseY - transformRef.current.panY) * (newScale / tran
         gap: "0.375rem",
         fontSize: "0.75rem",
         color: "#94a3b8"
-      }
+      },
+      title: isOffline ? "PostgreSQL nicht verbunden — lokaler Modus aktiv" : undefined
     },
       h("span", {
         style: {
           width: "8px",
           height: "8px",
           borderRadius: "9999px",
-          backgroundColor: hasAnomalies ? "#facc15" : "#4ade80"
+          backgroundColor: dotColor
         }
       }),
-      h("span", null, `Organizer: ${hasAnomalies ? `${stats.open_anomalies} offen` : "Sauber"}`)
+      h("span", null, `Organizer: ${label}`)
     );
   }
 
