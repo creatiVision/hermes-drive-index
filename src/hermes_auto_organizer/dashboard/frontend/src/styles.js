@@ -262,7 +262,40 @@ export const KISS_STYLES = `
   .kiss-badge-yellow { background: rgba(234, 179, 8, 0.16); border-color: #eab308; color: #fde047 !important; }
   .kiss-badge-red { background: rgba(239, 68, 68, 0.16); border-color: #ef4444; color: #fca5a5 !important; }
   .kiss-badge-blue { background: rgba(56, 189, 248, 0.16); border-color: #38bdf8; color: #7dd3fc !important; }
+  .kiss-badge-purple { background: rgba(168, 85, 247, 0.18); border-color: #a855f7; color: #e9d5ff !important; }
   .kiss-badge-slate { background: rgba(148, 163, 184, 0.16); border-color: #64748b; color: #cbd5e1 !important; }
+  .kiss-btn-purple {
+    background: rgba(147, 51, 234, 0.25);
+    border-color: #a855f7;
+    color: #f3e8ff !important;
+  }
+  .kiss-btn-purple:hover:not(:disabled) {
+    background: rgba(147, 51, 234, 0.42);
+  }
+  .kiss-drive-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+    gap: 0.65rem;
+  }
+  .kiss-drive-tile {
+    background: rgba(2, 6, 23, 0.72);
+    border: 1px solid #334155;
+    border-radius: 0.5rem;
+    padding: 0.7rem 0.85rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+  }
+  .kiss-drive-tile.dumpzone {
+    border-left: 3px solid #eab308;
+  }
+  .kiss-drive-tile.target_drive {
+    border-left: 3px solid #38bdf8;
+  }
+  .kiss-drive-tile.protected {
+    border-left: 3px solid #64748b;
+    opacity: 0.85;
+  }
 
   /* Drive Concept Summary Card (Zone 1B) */
   .kiss-concept-card {

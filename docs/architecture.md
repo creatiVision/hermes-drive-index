@@ -26,27 +26,34 @@ flowchart LR
     end
 
     subgraph APP["Application Use-Cases"]
-        S1["OrganizerSessionService"]
+        S0["SystemConceptService\n(Dynamic Multi-Drive Discovery L1/L2)"]
+        S1["OrganizerSessionService\n(Global Cross-Drive + 2-Stage Cascade)"]
         S2["SyncMirrorService + SyncGuard"]
+        S3["MultimodalMediaInspector\n(ffprobe/ffmpeg + Hermes Profile AI)"]
     end
 
     subgraph DOMAIN["Pure Domain (zero I/O)"]
-        D1["StructureLogicChecker"]
+        D0["SystemOrganizationMap\n(StorageRole + GranularityStage)"]
+        D1["StructureLogicChecker\n(Local + Cross-Drive Global Check)"]
         D2["ChangeManifest + DriveConceptSummary"]
         D3["RunEvaluator (First-Run Gate + Post-Run Check)"]
     end
 
     subgraph INFRA["Safe Infrastructure"]
+        I0["DockerMountService\n(Dynamic Docker-API / XDG / /proc/mounts)"]
         I1["RecursiveSubtreeProfiler"]
         I2["AtomicExecutionRunner\n(Pre/Post SHA-256, EXDEV, send2trash, LIFO Rollback)"]
         I3["hermes_drive_index.core.sync\n(3-Way Diff, In-Place Update, Deletion-Guard)"]
         I4["LanMeshScanner\n(Syncthing config.xml Read-Only)"]
+        I5["HermesProfileModelClient\n(config.yaml + .env -> Vision / Audio / Triage)"]
     end
 
     T1 --> R1 --> S1
     T2 --> R2 --> S2
     T3 --> R3
-    S1 --> D1 & D2 & D3 & I1 & I2
+    S1 --> S0 & S3 & D0 & D1 & D2 & D3 & I1 & I2
+    S0 --> D0 & D1 & I0
+    S3 --> I5
     S1 -. "SyncGuard Badges" .-> S2
     S2 --> I3 & I4
 ```
@@ -65,6 +72,10 @@ flowchart LR
 10. **Mandatory First-Run Acceptance Gate**: `AUTO_SORT` is technically locked until at least one real run has been manually reviewed and accepted (`accepted_runs_count >= 1`).
 11. **Automatic Post-Run Re-Evaluation**: After every execution or rollback, `evaluate_post_run()` checks errors, rollbacks, unclear ratio, and subfolder drift; any anomaly automatically downgrades the workflow back to `MANUAL_REVIEW`.
 12. **Decoupled Sync & Mirror Area**: Google Drive 3-way sync and Syncthing LAN monitoring are completely independent of file-organizer gating, with overlap warnings when a folder participates in both.
+13. **100% Dynamic Multi-Drive Discovery (Zero Hardcoding)**: `DockerMountService` and `SystemConceptService` discover drives, XDG user dirs, and `StorageRole` (`dumpzone`, `target_drive`, `protected`) dynamically at runtime (with optional SQLite user overrides) — zero hardcoded usernames, drive paths, folder names, or model names.
+14. **Holistic Global Context & Strict Dumpzone Rule**: Every evaluation keeps the full Level-1 & Level-2 `SystemOrganizationMap` in context. Dumpzones (`Downloads`, `Desktop`, etc.) NEVER route files into local subfolders — all loose files and dropped directories (`MOVE_DIR`) route OUT to matching `TARGET_DRIVE`s. Misplaced files inside a `TARGET_DRIVE` can also route cross-drive (`🔀 Cross-Drive`).
+15. **Sequential 2-Stage Granularity Cascade**: Users can toggle between **`stage_1_coarse`** (route first to Target Drive / Level-1 top folders) and **`stage_2_fine`** (route directly into Level-2/3 subfolders, falling back to Level 1).
+16. **Multimodal Content Inspection via Active Hermes Profile**: `MultimodalMediaInspector` uses local CLI tools (`ffprobe`, `ffmpeg` keyframe/audio-snippet extraction with guaranteed `/tmp` cleanup) and delegates cryptic images, videos, audio clips, and scans to the exact Vision, Audio/STT, and Triage models already configured in `$HERMES_HOME/config.yaml` (cached persistently by SHA-256 in SQLite `multimodal_extractions`).
 
 ### 1.3 Modular Frontend Build Pipeline
 
@@ -73,14 +84,15 @@ The dashboard UI lives as clean, modular JSX under `src/hermes_auto_organizer/da
 ```bash
 cd src/hermes_auto_organizer/dashboard/frontend
 npm install
-npm run build   # -> ../dist/index.js (~74 KB, UTF-8)
+npm run build   # -> ../dist/index.js (~93 KB, UTF-8)
 ```
 
 Key frontend modules:
 - `src/sdk.js` — Plugin SDK bridge, `apiCall()`, accessible `CopyPathButton` (`aria-live="polite"`).
+- `src/components/GlobalConceptPanel.jsx` — Zone 0 dynamic multi-drive system map, role override selector (`dumpzone` / `target_drive` / `protected`), active Hermes AI slots, and cross-drive KISS logic check.
 - `src/components/DriveConceptCard.jsx` — Human-readable per-drive live sorting concept & pin manager.
 - `src/components/LogicCheckBanner.jsx` — Pre-Sort KISS logic warnings with 1-click fix inclusion or ignore.
-- `src/components/ExpandablePlanTree.jsx` — Expandable group→file diff tree with full host paths, diff highlights, and per-file checkboxes.
+- `src/components/ExpandablePlanTree.jsx` — Expandable group→file diff tree with full host paths, diff highlights, `🔀 Cross-Drive` / `🤖 KI-geprüft` badges, on-demand Hermes multimodal inspection buttons, and per-file checkboxes.
 - `src/components/RunEvaluationBar.jsx` — Post-Run verdict, batch history, and 1-click LIFO rollback.
 - `src/views/OrganizerView.jsx`, `SyncMirrorView.jsx`, `SystemView.jsx` — The three decoupled top-level program areas.
 

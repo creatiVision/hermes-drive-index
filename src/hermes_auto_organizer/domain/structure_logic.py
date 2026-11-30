@@ -141,6 +141,9 @@ class LogicIssueType(str, Enum):
     EXCESSIVE_DEPTH = "EXCESSIVE_DEPTH"
     MIXED_SORT_AXES = "MIXED_SORT_AXES"
     EMPTY_OR_MICRO_FOLDERS = "EMPTY_OR_MICRO_FOLDERS"
+    CROSS_DRIVE_DUPLICATE_FOLDER = "CROSS_DRIVE_DUPLICATE_FOLDER"
+    SYMLINK_SHORTCUT = "SYMLINK_SHORTCUT"
+    SYNC_POLICY_MISMATCH = "SYNC_POLICY_MISMATCH"
 
 
 @dataclass(frozen=True, slots=True)
@@ -215,6 +218,144 @@ class StructureLogicChecker:
         )
 
         # Deduplicate by issue_key, drop user-ignored issues, prioritize warnings over info
+        seen: set[str] = set()
+        result: list[StructureLogicIssue] = []
+        for issue in raw_issues:
+            if issue.issue_key in ignored or issue.issue_key in seen:
+                continue
+            seen.add(issue.issue_key)
+            result.append(issue)
+
+        severity_order = {"warning": 0, "info": 1}
+        result.sort(key=lambda i: (severity_order.get(i.severity, 9), i.issue_type.value))
+        return result[:max_issues] if max_issues > 0 else result
+
+    @classmethod
+    def analyze_global_map(
+        cls,
+        drives: Sequence[Any],
+        *,
+        ignored_keys: Iterable[str] = (),
+        max_issues: int = 30,
+    ) -> list[StructureLogicIssue]:
+        """
+        Generic Cross-Drive & Level-1/Level-2 KISS logic audit across ALL discovered drives.
+        Zero hardcoded folder names: compares normalized semantic tokens across drives.
+        """
+        ignored = set(ignored_keys)
+        raw_issues: list[StructureLogicIssue] = []
+
+        # 1. Collect Level-1 (and empty-twin) folders across all non-protected drives
+        by_canonical_key: dict[str, list[tuple[Any, Any]]] = defaultdict(list)
+        for drv in drives:
+            if getattr(drv, "role", None) and getattr(drv.role, "value", "") == "protected":
+                continue
+
+            # Surface symlinks found at drive root (never follow recursively)
+            for sym_path in getattr(drv, "symlink_entries", ()) or ():
+                issue_key = f"{LogicIssueType.SYMLINK_SHORTCUT.value}:{sym_path}"
+                raw_issues.append(
+                    StructureLogicIssue(
+                        issue_key=issue_key,
+                        issue_type=LogicIssueType.SYMLINK_SHORTCUT,
+                        severity="info",
+                        affected_host_paths=(sym_path,),
+                        title_de=f"Symlink / Verknüpfung erkannt: {sym_path.rsplit('/', 1)[-1]}",
+                        explanation_de=(
+                            f"'{sym_path}' ist ein symbolischer Link (Verknüpfung). "
+                            "Er wird beim Sortieren strikt nicht rekursiv verfolgt, um Schleifen zu vermeiden."
+                        ),
+                        kiss_advice_de="Prüfen, ob diese Verknüpfung noch benötigt wird oder auf einen echten Zielordner konsolidiert werden kann.",
+                    )
+                )
+
+            # Level-1 same-drive empty/filled twin detection (independent of numeric prefixes like 6_ vs 10_)
+            l1_sigs = [s for s in getattr(drv, "level1_signatures", ()) if not s.is_symlink and not _is_system_folder(s.name)]
+            same_drive_buckets: dict[str, list[Any]] = defaultdict(list)
+            for sig in l1_sigs:
+                key = _canonical_name_key(sig.name)
+                if not key or len(key) < 3:
+                    continue
+                same_drive_buckets[key].append(sig)
+                by_canonical_key[key].append((drv, sig))
+
+            for key, grp in same_drive_buckets.items():
+                if len(grp) < 2:
+                    continue
+                ordered = sorted(grp, key=lambda s: (-s.file_count, s.name.lower()))
+                primary, secondary = ordered[0], ordered[1]
+                paths = tuple(s.host_path for s in ordered)
+                issue_key = f"{LogicIssueType.REDUNDANT_SIBLINGS.value}:{'||'.join(sorted(paths))}"
+                empty_note = " (der zweite Ordner ist komplett leer!)" if secondary.is_empty else ""
+                raw_issues.append(
+                    StructureLogicIssue(
+                        issue_key=issue_key,
+                        issue_type=LogicIssueType.REDUNDANT_SIBLINGS,
+                        severity="warning",
+                        affected_host_paths=paths,
+                        title_de=f"Doppelter Ebene-1-Ordner auf '{drv.label}': '{primary.name}' ↔ '{secondary.name}'",
+                        explanation_de=(
+                            f"Auf demselben Laufwerk existieren konkurrierende Ordner für dasselbe Thema{empty_note}."
+                        ),
+                        kiss_advice_de=(
+                            f"Leeren Zwilling '{secondary.host_path}' entfernen"
+                            if secondary.is_empty
+                            else f"'{secondary.host_path}' mit '{primary.host_path}' zusammenführen."
+                        ),
+                        suggested_fix=SuggestedStructureFix(
+                            fix_type="remove_empty" if secondary.is_empty else "merge_folders",
+                            source_host_path=secondary.host_path,
+                            target_host_path=None if secondary.is_empty else primary.host_path,
+                            label_de=(
+                                f"Leeren Ordner '{secondary.name}' entfernen"
+                                if secondary.is_empty
+                                else f"'{secondary.name}' nach '{primary.name}' zusammenführen"
+                            ),
+                        ),
+                    )
+                )
+
+        # 2. Cross-Drive duplicate folders (same normalized topic on >= 2 different drives!)
+        for key, pairs in by_canonical_key.items():
+            unique_drives = {drv.host_path for drv, _ in pairs}
+            if len(unique_drives) < 2:
+                continue
+            # Prefer TARGET_DRIVE with highest file count as canonical primary
+            ordered_pairs = sorted(
+                pairs,
+                key=lambda item: (
+                    0 if getattr(item[0].role, "value", "") == "target_drive" else 1,
+                    -item[1].file_count,
+                    item[1].host_path,
+                ),
+            )
+            primary_drv, primary_sig = ordered_pairs[0]
+            secondary_drv, secondary_sig = ordered_pairs[1]
+            paths = tuple(sig.host_path for _, sig in ordered_pairs)
+            issue_key = f"{LogicIssueType.CROSS_DRIVE_DUPLICATE_FOLDER.value}:{'||'.join(sorted(paths))}"
+            raw_issues.append(
+                StructureLogicIssue(
+                    issue_key=issue_key,
+                    issue_type=LogicIssueType.CROSS_DRIVE_DUPLICATE_FOLDER,
+                    severity="warning",
+                    affected_host_paths=paths,
+                    title_de=f"Laufwerksübergreifende Dopplung: '{primary_sig.name}' auf {len(unique_drives)} Laufwerken",
+                    explanation_de=(
+                        f"Dasselbe Thema existiert sowohl auf '{primary_drv.label}' ({primary_sig.host_path}) "
+                        f"als auch auf '{secondary_drv.label}' ({secondary_sig.host_path})."
+                    ),
+                    kiss_advice_de=(
+                        f"Bestand aus '{secondary_sig.host_path}' auf das Hauptziel '{primary_sig.host_path}' konsolidieren."
+                    ),
+                    suggested_fix=SuggestedStructureFix(
+                        fix_type="merge_folders",
+                        source_host_path=secondary_sig.host_path,
+                        target_host_path=primary_sig.host_path,
+                        label_de=f"'{secondary_sig.name}' nach '{primary_drv.label}' konsolidieren",
+                    ),
+                )
+            )
+
         seen: set[str] = set()
         result: list[StructureLogicIssue] = []
         for issue in raw_issues:

@@ -8,6 +8,7 @@
  */
 
 import { h, Fragment, useState, useEffect, useCallback, useMemo, apiCall, formatBytes } from "../sdk.js";
+import { GlobalConceptPanel } from "../components/GlobalConceptPanel.jsx";
 import { DriveConceptCard } from "../components/DriveConceptCard.jsx";
 import { LogicCheckBanner } from "../components/LogicCheckBanner.jsx";
 import { ExpandablePlanTree } from "../components/ExpandablePlanTree.jsx";
@@ -15,8 +16,12 @@ import { RunEvaluationBar } from "../components/RunEvaluationBar.jsx";
 
 export function OrganizerView({ onNotice }) {
   const [mounts, setMounts] = useState([]);
+  const [systemMap, setSystemMap] = useState(null);
+  const [loadingConcept, setLoadingConcept] = useState(false);
   const [hostPath, setHostPath] = useState("");
+  const [granularity, setGranularity] = useState("stage_2_fine");
   const [loading, setLoading] = useState(false);
+  const [inspectingMedia, setInspectingMedia] = useState(false);
   const [executing, setExecuting] = useState(false);
   const [busyRollbackId, setBusyRollbackId] = useState(null);
 
@@ -30,18 +35,35 @@ export function OrganizerView({ onNotice }) {
   const [selectedIds, setSelectedIds] = useState(new Set());
   const [customTargets, setCustomTargets] = useState({});
 
-  // Load real mounted drives from /system/overview (Zero hardcoded fake counts!)
+  const loadSystemConcept = useCallback(async () => {
+    setLoadingConcept(true);
+    try {
+      const res = await apiCall("/organizer/system-concept");
+      if (res && res.system_map) {
+        setSystemMap(res.system_map);
+        const drives = res.system_map.drives || [];
+        if (!hostPath && drives.length > 0) {
+          const firstDump = drives.find((d) => d.role === "dumpzone");
+          setHostPath((firstDump || drives[0]).host_path);
+        }
+      }
+    } catch (err) {
+      onNotice(`Systemkonzept konnte nicht geladen werden: ${err.message}`, true);
+    } finally {
+      setLoadingConcept(false);
+    }
+  }, [hostPath, onNotice]);
+
+  // Load holistic dynamic system map + real mounted drives on mount (Zero hardcoded paths!)
   useEffect(() => {
+    loadSystemConcept();
     apiCall("/system/overview")
       .then((res) => {
         const list = (res && res.mounts) || [];
         const usable = list.filter((m) => m.accessible && m.is_writable);
         setMounts(usable);
-        if (!hostPath && usable.length > 0) {
-          setHostPath(usable[0].host_path);
-        }
       })
-      .catch((err) => onNotice(`Mounts konnten nicht geladen werden: ${err.message}`, true));
+      .catch(() => {});
   }, []);
 
   const loadBatches = useCallback(async (pathToLoad) => {
@@ -54,22 +76,14 @@ export function OrganizerView({ onNotice }) {
     }
   }, []);
 
-  const evaluatePath = useCallback(async (targetPath, fixKeys = []) => {
-    const clean = (targetPath || "").trim();
-    if (!clean) {
-      onNotice("Bitte zuerst einen Host-Ordnerpfad auswählen oder eingeben.", true);
-      return;
-    }
-    setLoading(true);
-    try {
-      const res = await apiCall("/organizer/evaluate", {
-        method: "POST",
-        body: JSON.stringify({ host_path: clean, apply_logic_fixes: fixKeys }),
-      });
+  const applyManifestResponse = useCallback(
+    async (res) => {
       const m = res.manifest;
+      if (!m) return;
       setManifest(m);
       setMarkdownExport(res.markdown || "");
       setTrustRecord(res.trust_record || null);
+      if (res.system_map) setSystemMap(res.system_map);
       setCustomTargets({});
 
       // Initialize per-file checkboxes from default selection (Unclear = false!)
@@ -81,12 +95,92 @@ export function OrganizerView({ onNotice }) {
       });
       setSelectedIds(defaults);
       await loadBatches(m.root_host_path);
+    },
+    [loadBatches]
+  );
+
+  const evaluatePath = useCallback(
+    async (targetPath, fixKeys = [], granOverride = null) => {
+      const clean = (targetPath || "").trim();
+      if (!clean) {
+        onNotice("Bitte zuerst einen Host-Ordnerpfad auswählen oder eingeben.", true);
+        return;
+      }
+      const activeGran = granOverride || granularity;
+      setLoading(true);
+      try {
+        const res = await apiCall("/organizer/evaluate", {
+          method: "POST",
+          body: JSON.stringify({
+            host_path: clean,
+            apply_logic_fixes: fixKeys,
+            granularity: activeGran,
+          }),
+        });
+        await applyManifestResponse(res);
+      } catch (err) {
+        onNotice(`Evaluierung fehlgeschlagen: ${err.message}`, true);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [applyManifestResponse, granularity, onNotice]
+  );
+
+  const handleChangeDriveRole = async (driveHostPath, newRole) => {
+    try {
+      const res = await apiCall("/organizer/drive-role", {
+        method: "POST",
+        body: JSON.stringify({ host_path: driveHostPath, role: newRole }),
+      });
+      if (res && res.system_map) setSystemMap(res.system_map);
+      onNotice(`Laufwerksrolle für ${driveHostPath} auf '${newRole}' aktualisiert.`);
+      if (manifest) {
+        await evaluatePath(manifest.root_host_path, appliedFixKeys);
+      }
     } catch (err) {
-      onNotice(`Evaluierung fehlgeschlagen: ${err.message}`, true);
-    } finally {
-      setLoading(false);
+      onNotice(`Rollenwechsel fehlgeschlagen: ${err.message}`, true);
     }
-  }, [loadBatches, onNotice]);
+  };
+
+  const handleIgnoreGlobalIssue = async (issueKey) => {
+    try {
+      const res = await apiCall("/organizer/global-logic-issues/ignore", {
+        method: "POST",
+        body: JSON.stringify({ issue_key: issueKey }),
+      });
+      if (res && res.system_map) setSystemMap(res.system_map);
+      onNotice("Globaler Struktur-Hinweis als gewollt gespeichert.");
+    } catch (err) {
+      onNotice(`Fehler beim Ignorieren: ${err.message}`, true);
+    }
+  };
+
+  const handleInspectMedia = async (actionIds = null) => {
+    if (!manifest) return;
+    setInspectingMedia(true);
+    try {
+      const res = await apiCall("/organizer/inspect-media", {
+        method: "POST",
+        body: JSON.stringify({
+          manifest_id: manifest.manifest_id,
+          action_ids: actionIds,
+          max_files: 10,
+        }),
+      });
+      await applyManifestResponse(res);
+      const errNote = res.error_count > 0 ? ` (${res.error_count} Fehler)` : "";
+      onNotice(
+        `🤖 Hermes-KI-Medienprüfung abgeschlossen: ${res.inspected_count} Datei(en) analysiert` +
+          (res.cached_count > 0 ? ` (${res.cached_count} aus SHA-256-Cache)` : "") +
+          `${errNote}.`
+      );
+    } catch (err) {
+      onNotice(`KI-Medienprüfung fehlgeschlagen: ${err.message}`, true);
+    } finally {
+      setInspectingMedia(false);
+    }
+  };
 
   const handleToggleApplyFix = (issueKey) => {
     const next = appliedFixKeys.includes(issueKey)
@@ -270,31 +364,114 @@ export function OrganizerView({ onNotice }) {
 
   const canAutoSort = Boolean(trustRecord && trustRecord.can_enable_auto_sort);
   const currentMode = (trustRecord && trustRecord.mode) || "manual_review";
+  const discoveredDrives = (systemMap && systemMap.drives) || [];
+  const dumpzoneDrives = discoveredDrives.filter((d) => d.role === "dumpzone");
+  const targetDrives = discoveredDrives.filter((d) => d.role === "target_drive");
+  const activeModels = (systemMap && systemMap.active_hermes_models && systemMap.active_hermes_models.slots) || {};
 
   return (
     <Fragment>
-      {/* ZONE 1: Folder Picker & 1-Switch Control */}
-      <section className="kiss-card" aria-label="Arbeitsordner und Modus wählen">
-        <div className="kiss-section-label">1 · Arbeitsordner (Host-Pfad) & Modus wählen</div>
+      {/* ZONE 0: Dynamic Multi-Drive Global Organization Concept (Always in Context) */}
+      <GlobalConceptPanel
+        systemMap={systemMap}
+        loading={loadingConcept}
+        onRefresh={loadSystemConcept}
+        onChangeDriveRole={handleChangeDriveRole}
+        onIgnoreGlobalIssue={handleIgnoreGlobalIssue}
+        onSelectDrive={(drvPath) => {
+          setHostPath(drvPath);
+          setAppliedFixKeys([]);
+          evaluatePath(drvPath, [], granularity);
+        }}
+      />
 
-        {mounts.length > 0 && (
+      {/* ZONE 1: Folder Picker, 2-Stage Granularity Cascade & 1-Switch Control */}
+      <section className="kiss-card" aria-label="Arbeitsordner und Modus wählen">
+        <div className="kiss-section-label">2 · Arbeitsordner (Host-Pfad), Sortier-Stufe & Modus wählen</div>
+
+        {dumpzoneDrives.length > 0 && (
           <div className="kiss-row">
-            {mounts.slice(0, 8).map((m) => (
+            <span style={{ fontSize: "0.74rem", fontWeight: 700, color: "#fde047" }}>📥 Eingangs-Dumpzones leeren:</span>
+            {dumpzoneDrives.map((d) => (
               <button
-                key={m.host_path}
+                key={d.host_path}
                 type="button"
-                className={`kiss-pill ${hostPath === m.host_path ? "active" : ""}`}
+                className={`kiss-pill ${hostPath === d.host_path ? "active" : ""}`}
                 onClick={() => {
-                  setHostPath(m.host_path);
+                  setHostPath(d.host_path);
                   setAppliedFixKeys([]);
-                  evaluatePath(m.host_path, []);
+                  evaluatePath(d.host_path, [], granularity);
                 }}
               >
-                📂 {m.label}
+                📥 {d.label}
               </button>
             ))}
           </div>
         )}
+
+        {targetDrives.length > 0 ? (
+          <div className="kiss-row">
+            <span style={{ fontSize: "0.74rem", fontWeight: 700, color: "#7dd3fc" }}>🗄️ Ziel-Laufwerke fein-sortieren:</span>
+            {targetDrives.map((d) => (
+              <button
+                key={d.host_path}
+                type="button"
+                className={`kiss-pill ${hostPath === d.host_path ? "active" : ""}`}
+                onClick={() => {
+                  setHostPath(d.host_path);
+                  setAppliedFixKeys([]);
+                  evaluatePath(d.host_path, [], granularity);
+                }}
+              >
+                🗄️ {d.label}
+              </button>
+            ))}
+          </div>
+        ) : (
+          mounts.length > 0 && (
+            <div className="kiss-row">
+              {mounts.slice(0, 8).map((m) => (
+                <button
+                  key={m.host_path}
+                  type="button"
+                  className={`kiss-pill ${hostPath === m.host_path ? "active" : ""}`}
+                  onClick={() => {
+                    setHostPath(m.host_path);
+                    setAppliedFixKeys([]);
+                    evaluatePath(m.host_path, [], granularity);
+                  }}
+                >
+                  📂 {m.label}
+                </button>
+              ))}
+            </div>
+          )
+        )}
+
+        {/* 2-Stage Granularity Cascade Toggle */}
+        <div className="kiss-row" role="group" aria-label="Sortier-Stufe wählen">
+          <span style={{ fontSize: "0.74rem", fontWeight: 700, color: "#94a3b8" }}>Sortier-Tiefe:</span>
+          <button
+            type="button"
+            className={`kiss-btn kiss-btn-xs ${granularity === "stage_1_coarse" ? "kiss-btn-primary" : ""}`}
+            onClick={() => {
+              setGranularity("stage_1_coarse");
+              if (manifest) evaluatePath(manifest.root_host_path, appliedFixKeys, "stage_1_coarse");
+            }}
+          >
+            📦 Stufe 1: Erst grob (Ebene-1-Hauptordner)
+          </button>
+          <button
+            type="button"
+            className={`kiss-btn kiss-btn-xs ${granularity === "stage_2_fine" ? "kiss-btn-primary" : ""}`}
+            onClick={() => {
+              setGranularity("stage_2_fine");
+              if (manifest) evaluatePath(manifest.root_host_path, appliedFixKeys, "stage_2_fine");
+            }}
+          >
+            🎯 Stufe 2: Fein (bis Unterordner)
+          </button>
+        </div>
 
         <div className="kiss-row">
           <input
@@ -309,7 +486,7 @@ export function OrganizerView({ onNotice }) {
             type="button"
             className="kiss-btn kiss-btn-primary"
             disabled={loading}
-            onClick={() => evaluatePath(hostPath, appliedFixKeys)}
+            onClick={() => evaluatePath(hostPath, appliedFixKeys, granularity)}
           >
             {loading ? "Lese Baum ein…" : "🔍 Baum einlesen & Logik prüfen"}
           </button>
@@ -381,6 +558,9 @@ export function OrganizerView({ onNotice }) {
           onPinFile={(p) => handlePinFile(p, true)}
           customTargets={customTargets}
           onSetCustomTarget={(aid, dir) => setCustomTargets((prev) => ({ ...prev, [aid]: dir }))}
+          onInspectMedia={handleInspectMedia}
+          inspectingMedia={inspectingMedia}
+          activeModels={activeModels}
         />
       )}
 

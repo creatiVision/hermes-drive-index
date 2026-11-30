@@ -31,6 +31,7 @@ from typing import Any, Sequence
 from uuid import UUID, uuid4
 
 from hermes_auto_organizer.application.use_cases.sync_mirror_service import SyncMirrorService
+from hermes_auto_organizer.application.use_cases.system_concept_service import SystemConceptService
 from hermes_auto_organizer.domain.change_manifest import (
     ChangeManifest,
     ConfidenceTier,
@@ -61,6 +62,13 @@ from hermes_auto_organizer.domain.structure_logic import (
     StructureLogicIssue,
     _is_system_folder,
     _normalize_tokens,
+)
+from hermes_auto_organizer.domain.system_map import (
+    DiscoveredDrive,
+    FolderSignature,
+    GranularityStage,
+    StorageRole,
+    SystemOrganizationMap,
 )
 from hermes_auto_organizer.infrastructure.storage.atomic_runner import (
     AtomicExecutionRunner,
@@ -182,12 +190,16 @@ class OrganizerSessionService:
         *,
         db_path: Path | str | None = None,
         sync_mirror_service: SyncMirrorService | None = None,
+        system_concept_service: SystemConceptService | None = None,
+        multimodal_inspector: Any | None = None,
         profiler: RecursiveSubtreeProfiler | None = None,
         enforce_container_mounts: bool | None = None,
     ) -> None:
         self._db_path = Path(db_path) if db_path else _default_organizer_db()
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._sync_mirror = sync_mirror_service or SyncMirrorService()
+        self._system_concept = system_concept_service
+        self._multimodal_inspector = multimodal_inspector
         self._profiler = profiler or RecursiveSubtreeProfiler()
         self._enforce_mounts = (
             enforce_container_mounts
@@ -195,7 +207,152 @@ class OrganizerSessionService:
             else docker_mount_service.is_in_container()
         )
         self._manifest_cache: dict[str, ChangeManifest] = {}
+        self._manifest_granularity: dict[str, str] = {}
         self._init_schema()
+
+    @property
+    def system_concept_service(self) -> SystemConceptService | None:
+        return self._system_concept
+
+    @property
+    def multimodal_inspector(self) -> Any | None:
+        return self._multimodal_inspector
+
+    def _ensure_system_concept(self) -> SystemConceptService:
+        if self._system_concept is None:
+            self._system_concept = SystemConceptService(
+                db_path=self._db_path,
+                sync_mirror_service=self._sync_mirror,
+            )
+        return self._system_concept
+
+    def get_system_concept(self) -> dict[str, Any]:
+        """Return the dynamically discovered holistic multi-drive map + active Hermes models."""
+        svc = self._ensure_system_concept()
+        models_info = (
+            self._multimodal_inspector.describe_active_models()
+            if self._multimodal_inspector is not None
+            else {}
+        )
+        smap = svc.build_global_map(active_hermes_models=models_info)
+        return {"ok": True, "system_map": smap.to_dict()}
+
+    def set_drive_role(self, host_path: str, role: str) -> dict[str, Any]:
+        """Override a discovered drive's role (dumpzone | target_drive | protected) and return updated map."""
+        svc = self._ensure_system_concept()
+        res = svc.set_drive_role(host_path, role)
+        updated = self.get_system_concept()
+        return {**res, "system_map": updated["system_map"]}
+
+    def ignore_global_logic_issue(self, issue_key: str) -> dict[str, Any]:
+        """Mark a cross-drive global KISS logic issue as intentional and return updated map."""
+        svc = self._ensure_system_concept()
+        res = svc.ignore_global_issue(issue_key)
+        updated = self.get_system_concept()
+        return {**res, "system_map": updated["system_map"]}
+
+    def inspect_manifest_media(
+        self,
+        manifest_id: str,
+        *,
+        action_ids: Sequence[str] | None = None,
+        max_files: int = 10,
+        force_refresh: bool = False,
+    ) -> dict[str, Any]:
+        """
+        Inspect unclear media/document files from an evaluated manifest using the active
+        Hermes profile models (Vision, Audio/STT, Triage), cache results by SHA-256,
+        and re-evaluate the folder so newly recognized files move into concrete target groups.
+        """
+        if self._multimodal_inspector is None:
+            return {
+                "ok": False,
+                "error": "Multimodal-Inspektor ist in dieser Session nicht konfiguriert.",
+            }
+        manifest = self._manifest_cache.get(manifest_id)
+        if manifest is None:
+            return {
+                "ok": False,
+                "error": f"Sortierplan '{manifest_id}' abgelaufen oder nicht gefunden. Bitte neu evaluieren.",
+            }
+
+        svc = self._ensure_system_concept()
+        models_info = self._multimodal_inspector.describe_active_models()
+        system_map = svc.build_global_map(active_hermes_models=models_info)
+
+        requested = set(action_ids) if action_ids else None
+        candidates = []
+        for act in manifest.unclear_actions:
+            if requested is not None and act.action_id not in requested:
+                continue
+            src = Path(act.source_container_path)
+            if src.exists() and src.is_file():
+                candidates.append(act)
+
+        # Also allow explicitly inspecting specific non-unclear files if requested by action_id
+        if requested is not None and len(candidates) < len(requested):
+            seen_ids = {c.action_id for c in candidates}
+            for act in manifest.all_actions():
+                if act.action_id in requested and act.action_id not in seen_ids:
+                    src = Path(act.source_container_path)
+                    if src.exists() and src.is_file():
+                        candidates.append(act)
+
+        capped = candidates[: max(1, min(int(max_files), 25))]
+        inspected = 0
+        cached_hits = 0
+        errors: list[dict[str, str]] = []
+        details: list[dict[str, Any]] = []
+
+        for act in capped:
+            res = self._multimodal_inspector.inspect_file(
+                Path(act.source_container_path),
+                system_map,
+                force_refresh=force_refresh,
+            )
+            if res.get("ok"):
+                inspected += 1
+                if res.get("cached"):
+                    cached_hits += 1
+                details.append(
+                    {
+                        "action_id": act.action_id,
+                        "file_name": act.file_name,
+                        "source_host_path": act.source_host_path,
+                        "media_kind": res.get("media_kind", ""),
+                        "model_used": res.get("model_used", ""),
+                        "summary_de": res.get("summary_de", ""),
+                        "keywords": res.get("keywords", []),
+                        "suggested_target_host_path": res.get("suggested_target_host_path", ""),
+                        "confidence": res.get("confidence", 0.0),
+                        "cached": bool(res.get("cached", False)),
+                    }
+                )
+            else:
+                errors.append(
+                    {
+                        "action_id": act.action_id,
+                        "file_name": act.file_name,
+                        "error": str(res.get("error", "Unbekannter Fehler")),
+                    }
+                )
+
+        # Re-evaluate folder with the same granularity so newly cached AI classifications appear immediately
+        granularity = self._manifest_granularity.get(manifest_id, GranularityStage.STAGE_2_FINE_SUBTREE.value)
+        refreshed = self.evaluate_folder(manifest.root_host_path, granularity=granularity)
+
+        return {
+            "ok": True,
+            "inspected_count": inspected,
+            "cached_count": cached_hits,
+            "error_count": len(errors),
+            "errors": errors,
+            "inspections": details,
+            "manifest": refreshed.get("manifest"),
+            "markdown": refreshed.get("markdown"),
+            "trust_record": refreshed.get("trust_record"),
+            "system_map": refreshed.get("system_map"),
+        }
 
     def _connect(self) -> sqlite3.Connection:
         con = sqlite3.connect(str(self._db_path))
@@ -409,11 +566,18 @@ class OrganizerSessionService:
         self,
         host_path: str,
         *,
+        granularity: str = GranularityStage.STAGE_2_FINE_SUBTREE.value,
         apply_logic_fixes: Sequence[str] | None = None,
     ) -> dict[str, Any]:
-        """Step 1+2: Profile existing tree, run KISS Pre-Sort Logic Check, and build transparent ChangeManifest."""
+        """Step 1+2: Load global multi-drive context, run KISS Logic Check, and build transparent ChangeManifest."""
         if not host_path or not host_path.strip():
             return {"ok": False, "error": "Bitte einen gültigen Host-Ordnerpfad angeben."}
+
+        stage = (
+            GranularityStage.STAGE_1_COARSE_TOP
+            if granularity == GranularityStage.STAGE_1_COARSE_TOP.value
+            else GranularityStage.STAGE_2_FINE_SUBTREE
+        )
 
         active_path = self._to_active_path(host_path.strip())
         canonical_host = self._to_host_path(str(active_path))
@@ -426,6 +590,20 @@ class OrganizerSessionService:
                 "root_host_path": canonical_host,
                 "error": f"Ordner existiert nicht oder ist nicht erreichbar: {canonical_host}",
             }
+
+        # Load Global Multi-Drive Organization Map when configured (always in context!)
+        system_map: SystemOrganizationMap | None = None
+        source_drive: DiscoveredDrive | None = None
+        if self._system_concept is not None:
+            models_info = (
+                self._multimodal_inspector.describe_active_models()
+                if self._multimodal_inspector is not None
+                else {}
+            )
+            system_map = self._system_concept.build_global_map(active_hermes_models=models_info)
+            source_drive = system_map.find_drive_for_path(canonical_host)
+
+        is_dumpzone = bool(source_drive and source_drive.role == StorageRole.DUMPZONE)
 
         trust = self.get_trust_record(canonical_host)
         profile = self._profiler.profile_directory(
@@ -443,7 +621,23 @@ class OrganizerSessionService:
 
         all_subdirs = _flatten_target_folders(profile)
         valid_top_subdirs = [c for c in profile.subfolders if not _is_system_folder(c.name)]
-        tree_mode = "EXISTING_TREE_INBOX" if valid_top_subdirs else "FLAT_DUMPZONE"
+
+        # Build global target signature pool across ALL TARGET_DRIVEs
+        global_sigs: list[FolderSignature] = []
+        drive_labels_by_host: dict[str, str] = {}
+        if system_map is not None:
+            max_lvl = 1 if stage == GranularityStage.STAGE_1_COARSE_TOP else 2
+            global_sigs = system_map.all_target_signatures(max_level=max_lvl)
+            drive_labels_by_host = {d.host_path: d.label for d in system_map.drives}
+
+        if is_dumpzone and global_sigs:
+            tree_mode = "DUMPZONE_CROSS_DRIVE"
+        elif valid_top_subdirs:
+            tree_mode = "EXISTING_TREE_INBOX"
+        elif global_sigs:
+            tree_mode = "DUMPZONE_CROSS_DRIVE"
+        else:
+            tree_mode = "FLAT_DUMPZONE"
 
         pinned_set = set(trust.pinned_host_paths)
         grouped_actions: dict[str, list[PlannedFileAction]] = defaultdict(list)
@@ -453,25 +647,41 @@ class OrganizerSessionService:
         # 1. Optional user-selected KISS structure fixes (explicit opt-in only)
         fix_keys = set(apply_logic_fixes or ())
         if fix_keys:
+            all_fix_candidates = list(logic_issues) + (list(system_map.cross_drive_issues) if system_map else [])
             self._append_structure_fix_actions(
-                logic_issues=logic_issues,
+                logic_issues=all_fix_candidates,
                 selected_keys=fix_keys,
                 grouped_actions=grouped_actions,
                 root_sync_badges=root_sync_badges,
             )
 
-        # 2. Classify loose files sitting directly in the top folder (Inbox / Drop-Zone)
+        # 2. Classify loose files sitting directly in the top folder
         loose_files = sorted(
             [
                 p
                 for p in active_path.iterdir()
-                if p.is_file() and not p.name.startswith(".") and not _RE_PROTECTED_TOP_FILES.match(p.name)
+                if not p.is_symlink() and p.is_file() and not p.name.startswith(".") and not _RE_PROTECTED_TOP_FILES.match(p.name)
             ],
             key=lambda p: p.name.lower(),
         )
 
         planned_targets_in_batch: set[str] = set()
-        content_deadline = time.monotonic() + 1.5  # Strict interactive budget so 200+ PDFs never stall UI
+        content_deadline = time.monotonic() + 1.5
+
+        # Precompute candidate folder tokens/paths ONCE per evaluation (avoid O(N*M) mount & regex overhead!)
+        precomputed_global_candidates: list[Any] | None = None
+        if global_sigs:
+            local_pool_once = [] if is_dumpzone else all_subdirs
+            if stage == GranularityStage.STAGE_1_COARSE_TOP and local_pool_once:
+                local_pool_once = [f for f in local_pool_once if (f.depth - profile.depth) == 1]
+            precomputed_global_candidates = self._build_global_candidates(
+                local_folders=local_pool_once,
+                global_sigs=global_sigs,
+                source_drive_host=source_drive.host_path if source_drive else canonical_host,
+                is_dumpzone=is_dumpzone,
+                granularity=stage,
+            )
+
         for src_path in loose_files:
             src_host = self._to_host_path(str(src_path))
             if src_host in pinned_set:
@@ -480,17 +690,87 @@ class OrganizerSessionService:
             size_bytes = src_path.stat().st_size
             file_badges = list(root_sync_badges)
 
-            if tree_mode == "EXISTING_TREE_INBOX":
-                target_dir_active, confidence, reason = self._match_file_to_existing_tree(
-                    src_path=src_path,
-                    candidate_folders=all_subdirs,
-                    allow_content_read=time.monotonic() < content_deadline,
-                )
-            else:
-                target_dir_active, confidence, reason = self._match_file_in_flat_dumpzone(
-                    src_path=src_path,
-                    root_active=active_path,
-                )
+            # Check cached multimodal AI inspection first (instant, zero API cost!)
+            cached_mm = (
+                self._multimodal_inspector.get_cached_for_file(src_path)
+                if self._multimodal_inspector is not None
+                else None
+            )
+
+            target_dir_host: str | None = None
+            target_dir_active: Path | None = None
+            confidence = 0.0
+            reason = ""
+            is_cross_drive = False
+            cross_drive_label = ""
+
+            if cached_mm and cached_mm.get("suggested_target_host_path"):
+                cand_host = cached_mm["suggested_target_host_path"]
+                if stage == GranularityStage.STAGE_1_COARSE_TOP and system_map is not None:
+                    # Snap Level-2/3 AI suggestion to its Level-1 top folder in Stage 1 Coarse mode
+                    tgt_drv = system_map.find_drive_for_path(cand_host)
+                    if tgt_drv is not None:
+                        rel_cand = cand_host.rstrip("/")[len(tgt_drv.host_path.rstrip("/")) :].lstrip("/")
+                        first_seg = rel_cand.split("/", 1)[0] if rel_cand else ""
+                        if first_seg:
+                            cand_host = f"{tgt_drv.host_path.rstrip('/')}/{first_seg}"
+                cand_active = self._to_active_path(cand_host)
+                if cand_active.exists() and cand_active.is_dir():
+                    target_dir_host = self._to_host_path(str(cand_active))
+                    target_dir_active = cand_active
+                    confidence = float(cached_mm.get("confidence", 0.88))
+                    model_tag = cached_mm.get("model_used", "Hermes-KI")
+                    reason = f"🤖 KI-Inhaltsprüfung ({model_tag}): {cached_mm.get('summary_de', 'Inhalt erkannt')}"
+                    file_badges.append(f"🤖 KI-geprüft ({model_tag})")
+                    if source_drive and not target_dir_host.startswith(source_drive.host_path.rstrip("/") + "/"):
+                        is_cross_drive = True
+                        tgt_drv = system_map.find_drive_for_path(target_dir_host) if system_map else None
+                        cross_drive_label = tgt_drv.label if tgt_drv else target_dir_host
+            elif cached_mm and (cached_mm.get("summary_de") or cached_mm.get("keywords")):
+                model_tag = cached_mm.get("model_used", "Hermes-KI")
+                file_badges.append(f"🤖 KI-geprüft ({model_tag})")
+
+            if target_dir_active is None:
+                if global_sigs:
+                    # Global multi-drive matcher (ALWAYS has all TARGET_DRIVEs in context!)
+                    target_dir_host, target_dir_active, confidence, reason, is_cross_drive, cross_drive_label = (
+                        self._match_with_global_context(
+                            src_path=src_path,
+                            local_folders=(),
+                            global_sigs=global_sigs,
+                            source_drive_host=source_drive.host_path if source_drive else canonical_host,
+                            drive_labels=drive_labels_by_host,
+                            is_dumpzone=is_dumpzone,
+                            granularity=stage,
+                            allow_content_read=time.monotonic() < content_deadline,
+                            extra_keywords=cached_mm.get("keywords", ()) if cached_mm else (),
+                            extra_summary=cached_mm.get("summary_de", "") if cached_mm else "",
+                            precomputed_candidates=precomputed_global_candidates,
+                        )
+                    )
+                elif tree_mode == "EXISTING_TREE_INBOX":
+                    local_pool = (
+                        [f for f in all_subdirs if (f.depth - profile.depth) == 1]
+                        if stage == GranularityStage.STAGE_1_COARSE_TOP
+                        else all_subdirs
+                    )
+                    target_dir_active, confidence, reason = self._match_file_to_existing_tree(
+                        src_path=src_path,
+                        candidate_folders=local_pool,
+                        allow_content_read=time.monotonic() < content_deadline,
+                    )
+                    if target_dir_active is not None:
+                        target_dir_host = self._to_host_path(str(target_dir_active))
+                else:
+                    target_dir_active, confidence, reason = self._match_file_in_flat_dumpzone(
+                        src_path=src_path,
+                        root_active=active_path,
+                    )
+                    if target_dir_active is not None:
+                        target_dir_host = self._to_host_path(str(target_dir_active))
+
+            if is_cross_drive and cross_drive_label:
+                file_badges.append(f"🔀 Cross-Drive → {cross_drive_label}")
 
             tier = ConfidenceTier.from_score(confidence)
             if target_dir_active is None or tier == ConfidenceTier.UNCLEAR:
@@ -507,7 +787,7 @@ class OrganizerSessionService:
                         confidence=confidence,
                         tier=ConfidenceTier.UNCLEAR,
                         reason_de=reason,
-                        badges=tuple(file_badges),
+                        badges=tuple(dict.fromkeys(file_badges)),
                         selected_by_default=False,
                     )
                 )
@@ -520,7 +800,7 @@ class OrganizerSessionService:
             planned_targets_in_batch.add(str(dst_active))
 
             dst_host = self._to_host_path(str(dst_active))
-            dst_dir_host = self._to_host_path(str(dst_active.parent))
+            dst_dir_host = target_dir_host or self._to_host_path(str(dst_active.parent))
 
             grouped_actions[dst_dir_host].append(
                 PlannedFileAction(
@@ -540,6 +820,67 @@ class OrganizerSessionService:
                 )
             )
 
+        # 3. In DUMPZONEs, also route dropped top-level subfolders OUT to matching TARGET_DRIVEs (MOVE_DIR)
+        if is_dumpzone and global_sigs:
+            dropped_dirs = sorted(
+                [
+                    p
+                    for p in active_path.iterdir()
+                    if not p.is_symlink() and p.is_dir() and not p.name.startswith(".") and not _is_system_folder(p.name)
+                ],
+                key=lambda p: p.name.lower(),
+            )
+            for dpath in dropped_dirs:
+                d_host = self._to_host_path(str(dpath))
+                if d_host in pinned_set:
+                    continue
+                t_host, t_active, d_conf, d_reason, _, d_label = self._match_dir_to_global_targets(
+                    dir_path=dpath,
+                    global_sigs=global_sigs,
+                    drive_labels=drive_labels_by_host,
+                )
+                d_size = sum(f.stat().st_size for f in dpath.rglob("*") if f.is_file() and not f.is_symlink())
+                d_tier = ConfidenceTier.from_score(d_conf)
+                if t_active is None or d_tier == ConfidenceTier.UNCLEAR:
+                    unclear_actions.append(
+                        PlannedFileAction(
+                            action_id=str(uuid4()),
+                            action_type="LEAVE_UNCLEAR",
+                            file_name=f"📁 {dpath.name}/",
+                            source_host_path=d_host,
+                            target_host_path=d_host,
+                            source_container_path=str(dpath),
+                            target_container_path=str(dpath),
+                            size_bytes=d_size,
+                            confidence=d_conf,
+                            tier=ConfidenceTier.UNCLEAR,
+                            reason_de=d_reason,
+                            badges=("📁 Gedumpter Ordner",),
+                            selected_by_default=False,
+                        )
+                    )
+                    continue
+
+                dst_dir_active = t_active / dpath.name
+                dst_dir_host_full = self._to_host_path(str(dst_dir_active))
+                grouped_actions[t_host or self._to_host_path(str(t_active))].append(
+                    PlannedFileAction(
+                        action_id=str(uuid4()),
+                        action_type="MOVE_DIR",
+                        file_name=f"📁 {dpath.name}/",
+                        source_host_path=d_host,
+                        target_host_path=dst_dir_host_full,
+                        source_container_path=str(dpath),
+                        target_container_path=str(dst_dir_active),
+                        size_bytes=d_size,
+                        confidence=d_conf,
+                        tier=d_tier,
+                        reason_de=d_reason,
+                        badges=tuple(dict.fromkeys(["📁 Ganzer Ordner", f"🔀 Cross-Drive → {d_label}"])),
+                        selected_by_default=True,
+                    )
+                )
+
         groups = tuple(
             TargetFolderGroup(
                 group_id=f"grp_{idx}",
@@ -549,7 +890,16 @@ class OrganizerSessionService:
             for idx, (target_dir, acts) in enumerate(sorted(grouped_actions.items(), key=lambda kv: kv[0].lower()), 1)
         )
 
-        available_targets = tuple(sorted({self._to_host_path(f.path) for f in all_subdirs}))
+        # Available targets for manual assignment = ALL Target Drive Level-1/2 dirs (+ local subdirs if not dumpzone)
+        target_dir_set: set[str] = set()
+        if not is_dumpzone:
+            target_dir_set.update(self._to_host_path(f.path) for f in all_subdirs)
+        if system_map is not None:
+            for sig in system_map.all_target_signatures(max_level=2):
+                target_dir_set.add(sig.host_path)
+            for td in system_map.target_drives():
+                target_dir_set.add(td.host_path)
+        available_targets = tuple(sorted(target_dir_set))
         max_depth = _max_profile_depth(profile) - profile.depth
 
         concept_summary = self._build_drive_concept_summary(
@@ -563,6 +913,7 @@ class OrganizerSessionService:
             sync_badges=root_sync_badges,
             logic_issues=logic_issues,
             max_depth=max_depth,
+            granularity=stage,
         )
 
         manifest = ChangeManifest(
@@ -576,6 +927,8 @@ class OrganizerSessionService:
                 "total_files_count": profile.total_files_count,
                 "total_bytes": profile.total_bytes,
                 "max_depth": max_depth,
+                "granularity": stage.value,
+                "source_role": source_drive.role.value if source_drive else ("dumpzone" if is_dumpzone else "target_drive"),
             },
             logic_issues=tuple(logic_issues),
             groups=groups,
@@ -584,12 +937,14 @@ class OrganizerSessionService:
             available_target_dirs=available_targets,
         )
         self._manifest_cache[manifest.manifest_id] = manifest
+        self._manifest_granularity[manifest.manifest_id] = stage.value
 
         return {
             "ok": True,
             "manifest": manifest.to_dict(),
             "markdown": manifest.to_markdown(),
             "trust_record": trust.to_dict(),
+            "system_map": system_map.to_dict() if system_map else None,
         }
 
     def _append_structure_fix_actions(
@@ -749,6 +1104,261 @@ class OrganizerSessionService:
         reason_de = f"{source_hint}: " + ", ".join(best_reasons)
         return Path(best_folder.path), best_score, reason_de
 
+    def _build_global_candidates(
+        self,
+        *,
+        local_folders: Sequence[FolderProfile],
+        global_sigs: Sequence[FolderSignature],
+        source_drive_host: str,
+        is_dumpzone: bool,
+        granularity: GranularityStage,
+    ) -> list[tuple[str, Path, str, str, str, int, set[str], set[str], set[str], set[str]]]:
+        """Precompute candidate tokens, own_tokens, and container paths ONCE per evaluate_folder()."""
+        src_drive_norm = source_drive_host.rstrip("/")
+        candidates: list[tuple[str, Path, str, str, str, int, set[str], set[str], set[str], set[str]]] = []
+        seen_hosts: set[str] = set()
+
+        for sig in global_sigs:
+            if sig.host_path in seen_hosts:
+                continue
+            if granularity == GranularityStage.STAGE_1_COARSE_TOP and sig.level != 1:
+                continue
+            seen_hosts.add(sig.host_path)
+            cand_active = self._to_active_path(sig.host_path)
+            own_tokens = {t for t in _normalize_tokens(sig.name) if t not in _STOP_TOKENS and not _RE_YEAR.match(t)}
+            parent_tokens = set(_normalize_tokens(sig.parent_name)) - _STOP_TOKENS
+            sig_tokens = {
+                t
+                for t in (set(sig.tokens) | own_tokens | parent_tokens)
+                if t not in _STOP_TOKENS and not _RE_YEAR.match(t)
+            }
+            candidates.append(
+                (
+                    sig.host_path,
+                    cand_active,
+                    sig.drive_host_path.rstrip("/"),
+                    sig.name,
+                    sig.parent_name,
+                    sig.level,
+                    own_tokens,
+                    sig_tokens,
+                    set(sig.dominant_extensions),
+                    set(sig.years),
+                )
+            )
+
+        if not is_dumpzone:
+            for folder in local_folders:
+                h_path = self._to_host_path(folder.path)
+                if h_path in seen_hosts:
+                    continue
+                seen_hosts.add(h_path)
+                rel_parts = Path(folder.path).parts[-2:]
+                own_tokens = {
+                    t for t in _normalize_tokens(folder.name) if t not in _STOP_TOKENS and not _RE_YEAR.match(t)
+                }
+                ftokens: set[str] = set(own_tokens)
+                for part in rel_parts:
+                    for t in _normalize_tokens(part):
+                        if t not in _STOP_TOKENS and not _RE_YEAR.match(t):
+                            ftokens.add(t)
+                candidates.append(
+                    (
+                        h_path,
+                        Path(folder.path),
+                        src_drive_norm,
+                        folder.name,
+                        Path(folder.path).parent.name,
+                        max(1, folder.depth),
+                        own_tokens,
+                        ftokens,
+                        set(folder.extension_counts.keys()),
+                        set(_RE_YEAR.findall(" ".join(rel_parts))),
+                    )
+                )
+
+        return candidates
+
+    def _match_with_global_context(
+        self,
+        *,
+        src_path: Path,
+        local_folders: Sequence[FolderProfile],
+        global_sigs: Sequence[FolderSignature],
+        source_drive_host: str,
+        drive_labels: dict[str, str],
+        is_dumpzone: bool,
+        granularity: GranularityStage,
+        allow_content_read: bool = True,
+        extra_keywords: Sequence[str] = (),
+        extra_summary: str = "",
+        precomputed_candidates: list[Any] | None = None,
+    ) -> tuple[str | None, Path | None, float, str, bool, str]:
+        """
+        Match a file against the ENTIRE multi-drive target catalog (Level 1 & 2 across ALL drives).
+        - If source is a DUMPZONE, local subfolders are NEVER eligible targets.
+        - If source is a TARGET_DRIVE, local subfolders get a gentle home affinity (+0.08),
+          while stronger matches on another drive trigger transparent Cross-Drive routing.
+        """
+        stem_tokens = set(_normalize_tokens(src_path.stem)) - _STOP_TOKENS
+        for kw in extra_keywords:
+            stem_tokens.update(set(_normalize_tokens(kw)) - _STOP_TOKENS)
+        if extra_summary:
+            stem_tokens.update(set(_normalize_tokens(extra_summary)) - _STOP_TOKENS)
+
+        years_in_name = set(_RE_YEAR.findall(src_path.stem))
+        file_ext = src_path.suffix.lower()
+        src_drive_norm = source_drive_host.rstrip("/")
+
+        candidates = (
+            precomputed_candidates
+            if precomputed_candidates is not None
+            else self._build_global_candidates(
+                local_folders=local_folders,
+                global_sigs=global_sigs,
+                source_drive_host=source_drive_host,
+                is_dumpzone=is_dumpzone,
+                granularity=granularity,
+            )
+        )
+
+        def _score_all(file_tokens: set[str], file_years: set[str]) -> tuple[tuple[str, Path, str, str, int] | None, float, list[str]]:
+            best_c = None
+            best_s = 0.0
+            best_r: list[str] = []
+
+            for host_dir, active_dir, drv_host, name, parent_name, level, own_tokens, ftokens, exts, fyears in candidates:
+                matched_any = file_tokens & ftokens
+                if not matched_any:
+                    continue
+                matched_own = file_tokens & own_tokens
+
+                score = 0.58
+                reasons: list[str] = []
+
+                if matched_own:
+                    score += 0.18
+                    reasons.append(f"passt direkt zu '{name}'")
+                    if len(matched_own) >= 2:
+                        score += 0.08
+                else:
+                    score += 0.06
+                    reasons.append(f"passt zum Bereich '{parent_name}/{name}'")
+                    if len(matched_any) >= 2:
+                        score += 0.07
+
+                if fyears:
+                    if file_years & fyears:
+                        score += 0.10
+                        reasons.append(f"Jahr {sorted(file_years & fyears)[0]} passt")
+                    elif file_years:
+                        score -= 0.20
+
+                if file_ext and file_ext in exts:
+                    score += 0.06
+                    reasons.append(f"Dateityp {file_ext} typisch für Ordner")
+
+                # Fine mode prefers specific Level-2 over generic Level-1 on ties
+                if granularity == GranularityStage.STAGE_2_FINE_SUBTREE and level >= 2 and matched_own:
+                    score += 0.04
+
+                # Gentle home-drive affinity for TARGET_DRIVE sources (only when local folder fits!)
+                is_same_drive = drv_host == src_drive_norm
+                if not is_dumpzone and is_same_drive:
+                    score += 0.08
+
+                score = min(0.98, max(0.0, score))
+                if score > best_s:
+                    best_s = score
+                    best_c = (host_dir, active_dir, drv_host, name, level)
+                    best_r = reasons
+
+            return best_c, best_s, best_r
+
+        # Stage 1: Fast filename + cached keywords pass
+        best_cand, best_score, best_reasons = _score_all(stem_tokens, years_in_name)
+        used_excerpt = False
+
+        # Stage 2: Bounded content excerpt only when uncertain
+        if best_score < 0.78 and allow_content_read:
+            excerpt = _read_light_text_excerpt(src_path)
+            if excerpt:
+                used_excerpt = True
+                excerpt_tokens = set(_normalize_tokens(excerpt[:1500])) - _STOP_TOKENS
+                ftoks = stem_tokens | excerpt_tokens
+                fyrs = years_in_name or set(_RE_YEAR.findall(excerpt[:1500]))
+                cand2, score2, reasons2 = _score_all(ftoks, fyrs)
+                if score2 > best_score:
+                    best_cand, best_score, best_reasons = cand2, score2, reasons2
+
+        if best_cand is None or best_score < 0.60:
+            msg = (
+                "Kein eindeutiger Zielordner auf den Ziel-Laufwerken erkannt — bleibt unberührt (optional per KI-Medienprüfung analysieren)."
+                if is_dumpzone
+                else "Kein eindeutiger Zielordner erkannt — bleibt sicher im Top-Ordner liegen."
+            )
+            return None, None, round(best_score, 3), msg, False, ""
+
+        host_dir, active_dir, drv_host, _, level = best_cand
+        is_cross = is_dumpzone or (drv_host != src_drive_norm)
+        drv_label = drive_labels.get(drv_host, Path(drv_host).name or drv_host)
+        stage_tag = "Stufe 1 (Ebene 1)" if granularity == GranularityStage.STAGE_1_COARSE_TOP else f"Ebene {level}"
+        source_hint = "Dateiname & Inhalt" if used_excerpt else "Dateiname"
+        reason_de = f"{source_hint} [{stage_tag}]: " + ", ".join(best_reasons)
+        return host_dir, active_dir, best_score, reason_de, is_cross, drv_label
+
+    def _match_dir_to_global_targets(
+        self,
+        *,
+        dir_path: Path,
+        global_sigs: Sequence[FolderSignature],
+        drive_labels: dict[str, str],
+    ) -> tuple[str | None, Path | None, float, str, bool, str]:
+        """Match a whole dropped subfolder inside a Dumpzone to the best Target Drive folder."""
+        dir_tokens = set(_normalize_tokens(dir_path.name)) - _STOP_TOKENS
+        # Also sample top 10 filenames inside the dropped directory
+        try:
+            for child in list(dir_path.iterdir())[:10]:
+                if not child.is_symlink() and not child.name.startswith("."):
+                    dir_tokens.update(set(_normalize_tokens(child.stem)) - _STOP_TOKENS)
+        except OSError:
+            pass
+
+        best_sig: FolderSignature | None = None
+        best_score = 0.0
+        for sig in global_sigs:
+            sig_own = set(_normalize_tokens(sig.name)) - _STOP_TOKENS
+            sig_all = (set(sig.tokens) | sig_own) - _STOP_TOKENS
+            overlap_own = [t for t in (dir_tokens & sig_own) if not _RE_YEAR.match(t)]
+            overlap_any = [t for t in (dir_tokens & sig_all) if not _RE_YEAR.match(t)]
+            if not overlap_any:
+                continue
+            score = 0.62 + (0.20 if overlap_own else 0.05) + (0.08 if len(overlap_any) >= 2 else 0.0)
+            score = min(0.95, score)
+            if score > best_score:
+                best_score = score
+                best_sig = sig
+
+        if best_sig is None or best_score < 0.65:
+            return (
+                None,
+                None,
+                round(best_score, 3),
+                "Gedumpter Ordner konnte keinem Ziel-Laufwerk eindeutig zugeordnet werden — bleibt unberührt.",
+                False,
+                "",
+            )
+
+        drv_label = drive_labels.get(best_sig.drive_host_path, Path(best_sig.drive_host_path).name)
+        return (
+            best_sig.host_path,
+            self._to_active_path(best_sig.host_path),
+            best_score,
+            f"Gedumpter Ordner passt thematisch zu '{best_sig.name}' auf '{drv_label}'",
+            True,
+            drv_label,
+        )
+
     def _match_file_in_flat_dumpzone(
         self,
         *,
@@ -779,18 +1389,36 @@ class OrganizerSessionService:
         sync_badges: Sequence[str],
         logic_issues: Sequence[StructureLogicIssue],
         max_depth: int,
+        granularity: GranularityStage = GranularityStage.STAGE_2_FINE_SUBTREE,
     ) -> DriveConceptSummary:
         top_names = tuple(sorted(c.name for c in valid_top_subdirs))
-        if tree_mode == "EXISTING_TREE_INBOX":
+        stage_desc = (
+            "Stufe 1 (Erst grob in Ziel-Drive / Ebene-1-Hauptordner)"
+            if granularity == GranularityStage.STAGE_1_COARSE_TOP
+            else "Stufe 2 (Fein bis Unterordner, Fallback auf Ebene 1)"
+        )
+        if tree_mode == "DUMPZONE_CROSS_DRIVE":
+            headline = f"Eingangs-Dumpzone → Cross-Drive-Verteilung ({stage_desc})"
+            detected = (
+                f"'{root_host_path}' ist als reine Durchlauf-Dumpzone eingestuft. "
+                "Dateien und abgelegte Ordner werden NICHT lokal unterhalb dieses Ordners gespeichert, "
+                "sondern gegen alle aktiven Ziel-Laufwerke des Systems gematcht."
+            )
+            rules: list[str] = [
+                "Lokale Unterordner dieser Dumpzone sind als Ziel gesperrt.",
+                f"Aktive Sortier-Tiefe: {stage_desc}.",
+                "Alle erkannten Ziel-Laufwerke (Ebene 1 & 2) stehen gleichzeitig als Zielraum im Kontext.",
+            ]
+        elif tree_mode == "EXISTING_TREE_INBOX":
             headline = f"Gewachsener Baum (max. {max_depth} Ebenen) — Top-Ordner dient als Eingangskorb"
             preview_names = ", ".join(top_names[:6]) + (" …" if len(top_names) > 6 else "")
             detected = (
                 f"Auf '{root_host_path}' wurden {len(valid_top_subdirs)} bestehende Hauptordner erkannt "
-                f"({preview_names}). Vorhandene Unterordner bleiben unangetastet."
+                f"({preview_names}). Vorhandene Unterordner bleiben unangetastet; Irrläufer können bei Bedarf laufwerksübergreifend geroutet werden."
             )
-            rules: list[str] = [
+            rules = [
                 "Bestehende Unterordner werden respektiert und nicht pauschal umgebaut.",
-                "Lose Dateien direkt im Stammordner werden anhand von Dateiname & Inhalt in passende bestehende Zielordner einsortiert.",
+                f"Aktive Sortier-Tiefe: {stage_desc} — bei stärkerem Treffer auf einem anderen Ziel-Drive erfolgt ein Cross-Drive-Hinweis.",
             ]
         else:
             headline = "Flache Ablage (Dumpzone) ohne bestehende Unterordner"
@@ -865,6 +1493,76 @@ class OrganizerSessionService:
                             trash_dir.mkdir(exist_ok=True)
                             shutil.move(str(src), str(trash_dir / src.name))
                 except (PolicyViolationError, OSError) as exc:
+                    failed_items.append({"action_id": action_id, "source": act.source_host_path, "error": str(exc)})
+                continue
+
+            if act.action_type == "MOVE_DIR":
+                src_dir = Path(act.source_container_path)
+                dst_dir = Path(act.target_container_path)
+                try:
+                    DiskCleaningPolicy.assert_cleanup_safe(str(src_dir))
+                    DiskCleaningPolicy.assert_cleanup_safe(str(dst_dir))
+                    if self._enforce_mounts:
+                        m_check = docker_mount_service.validate_destination_path(str(dst_dir))
+                        if not m_check["valid"]:
+                            raise PolicyViolationError(m_check["message"])
+                    if src_dir.exists() and src_dir.is_dir() and not src_dir.is_symlink():
+                        dst_dir.mkdir(parents=True, exist_ok=True)
+                        for subfile in sorted(src_dir.rglob("*")):
+                            if subfile.is_symlink() or not subfile.is_file():
+                                continue
+                            rel_p = subfile.relative_to(src_dir)
+                            target_sub = dst_dir / rel_p
+                            if target_sub.exists():
+                                target_sub = CollisionPolicy.resolve_collision_path(target_sub)
+                            target_sub.parent.mkdir(parents=True, exist_ok=True)
+                            same_dev = os.stat(subfile.parent).st_dev == os.stat(target_sub.parent).st_dev
+                            pre_sha = compute_full_sha256(subfile)
+                            intent = MoveIntent(
+                                file_id=uuid4(),
+                                source_path=str(subfile),
+                                destination_path=str(target_sub),
+                                source_sha256=pre_sha,
+                                operation_type=OperationType.LOCAL_MOVE if same_dev else OperationType.CROSS_FS_COPY_DELETE,
+                                is_cross_device=not same_dev,
+                            )
+                            rec = AtomicExecutionRunner.execute_move(intent, batch_uuid)
+                            executed_records.append(
+                                (
+                                    PlannedFileAction(
+                                        action_id=act.action_id,
+                                        action_type="MOVE_DIR",
+                                        file_name=subfile.name,
+                                        source_host_path=self._to_host_path(str(subfile)),
+                                        target_host_path=self._to_host_path(str(target_sub)),
+                                        source_container_path=str(subfile),
+                                        target_container_path=str(target_sub),
+                                        size_bytes=target_sub.stat().st_size,
+                                        confidence=act.confidence,
+                                        tier=act.tier,
+                                        reason_de=act.reason_de,
+                                        badges=act.badges,
+                                        selected_by_default=True,
+                                    ),
+                                    rec,
+                                )
+                            )
+                        # Safely trash the now-empty source directory (never permanent rm!)
+                        trashed = False
+                        if send2trash:
+                            try:
+                                send2trash(str(src_dir))
+                                trashed = True
+                            except Exception:
+                                trashed = False
+                        if not trashed and src_dir.exists():
+                            trash_dir = src_dir.parent / ".hermes_trash"
+                            trash_dir.mkdir(exist_ok=True)
+                            trash_dst = trash_dir / src_dir.name
+                            if trash_dst.exists():
+                                trash_dst = trash_dir / f"{src_dir.name}_{uuid4().hex[:6]}"
+                            shutil.move(str(src_dir), str(trash_dst))
+                except (PolicyViolationError, ExecutionError, OSError) as exc:
                     failed_items.append({"action_id": action_id, "source": act.source_host_path, "error": str(exc)})
                 continue
 

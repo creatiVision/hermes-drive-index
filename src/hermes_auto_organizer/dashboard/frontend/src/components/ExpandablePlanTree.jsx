@@ -36,6 +36,33 @@ function tierBadge(tier, confidence) {
   return <span className="kiss-badge kiss-badge-slate">❓ Unklar</span>;
 }
 
+function renderActionBadge(badge, idx) {
+  let cls = "kiss-badge kiss-badge-slate";
+  if (badge.includes("KI-geprüft")) cls = "kiss-badge kiss-badge-purple";
+  else if (badge.includes("Cross-Drive")) cls = "kiss-badge kiss-badge-blue";
+  else if (badge.includes("Ganzer Ordner") || badge.includes("KISS-Struktur")) cls = "kiss-badge kiss-badge-yellow";
+  else if (badge.includes("Kollision")) cls = "kiss-badge kiss-badge-red";
+  return (
+    <span key={idx} className={cls}>
+      {badge}
+    </span>
+  );
+}
+
+const INSPECTABLE_EXTS = new Set([
+  ".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tiff", ".tif", ".gif",
+  ".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v",
+  ".mp3", ".m4a", ".wav", ".ogg", ".flac", ".aac", ".opus",
+  ".pdf", ".docx", ".txt", ".md", ".csv",
+]);
+
+function isInspectableMediaFile(act) {
+  if (!act || !act.file_name || act.file_name.endsWith("/")) return false;
+  const dot = act.file_name.lastIndexOf(".");
+  if (dot < 0) return false;
+  return INSPECTABLE_EXTS.has(act.file_name.slice(dot).toLowerCase());
+}
+
 export function ExpandablePlanTree({
   manifest,
   selectedIds,
@@ -45,6 +72,9 @@ export function ExpandablePlanTree({
   onPinFile,
   customTargets,
   onSetCustomTarget,
+  onInspectMedia,
+  inspectingMedia,
+  activeModels,
 }) {
   const [tierFilter, setTierFilter] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -226,11 +256,7 @@ export function ExpandablePlanTree({
                             ({formatBytes(act.size_bytes)})
                           </span>
                           {tierBadge(act.tier, act.confidence)}
-                          {(act.badges || []).map((b, idx) => (
-                            <span key={idx} className="kiss-badge kiss-badge-slate">
-                              {b}
-                            </span>
-                          ))}
+                          {(act.badges || []).map((b, idx) => renderActionBadge(b, idx))}
                         </div>
                         <div className="kiss-row">
                           {!act.is_structure_fix && (
@@ -283,10 +309,37 @@ export function ExpandablePlanTree({
                   ❓ Unklare Dateien — bleiben standardmäßig unberührt ({filteredUnclear.length})
                 </strong>
                 <div style={{ fontSize: "0.78rem", color: "#94a3b8" }}>
-                  Kein blindes Raten aus Dateinamen. Du kannst optional manuell einen Zielordner wählen und das Häkchen setzen.
+                  Kein blindes Raten aus Dateinamen. Du kannst Medieninhalte optional per Hermes-Profil-KI prüfen oder manuell zuweisen.
                 </div>
               </div>
             </div>
+            {onInspectMedia && filteredUnclear.some(isInspectableMediaFile) && (
+              <button
+                type="button"
+                className="kiss-btn kiss-btn-purple kiss-btn-xs"
+                disabled={inspectingMedia}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const mediaIds = filteredUnclear
+                    .filter(isInspectableMediaFile)
+                    .slice(0, 10)
+                    .map((a) => a.action_id);
+                  onInspectMedia(mediaIds);
+                }}
+                title={
+                  activeModels && activeModels.vision && activeModels.vision.configured
+                    ? `Prüft Bilder/Videos/Audio über Hermes-Modell (${activeModels.vision.model})`
+                    : "Prüft Medieninhalte über das konfigurierte Hermes-Profil"
+                }
+              >
+                {inspectingMedia
+                  ? "🤖 Analysiere Inhalte…"
+                  : `🤖 Unklare Medien per Hermes-KI prüfen (${Math.min(
+                      10,
+                      filteredUnclear.filter(isInspectableMediaFile).length
+                    )})`}
+              </button>
+            )}
           </div>
 
           {expandedGroups.__unclear__ !== false && (
@@ -294,6 +347,7 @@ export function ExpandablePlanTree({
               {filteredUnclear.map((act) => {
                 const chosenTarget = customTargets[act.action_id] || "";
                 const isChecked = selectedIds.has(act.action_id) && Boolean(chosenTarget);
+                const canInspect = Boolean(onInspectMedia) && isInspectableMediaFile(act);
 
                 return (
                   <div key={act.action_id} className={`kiss-file-row ${isChecked ? "" : "excluded"}`}>
@@ -311,9 +365,21 @@ export function ExpandablePlanTree({
                         <span style={{ fontSize: "0.76rem", color: "#94a3b8" }}>
                           ({formatBytes(act.size_bytes)})
                         </span>
-                        <span className="kiss-badge kiss-badge-slate">❓ Bleibt im Top-Ordner</span>
+                        <span className="kiss-badge kiss-badge-slate">❓ Bleibt unberührt</span>
+                        {(act.badges || []).map((b, idx) => renderActionBadge(b, idx))}
                       </div>
                       <div className="kiss-row">
+                        {canInspect && (
+                          <button
+                            type="button"
+                            className="kiss-btn kiss-btn-purple kiss-btn-xs"
+                            disabled={inspectingMedia}
+                            onClick={() => onInspectMedia([act.action_id])}
+                            title="Inhalt dieser Datei (Bild/Video/Audio/PDF) via Hermes-KI erkennen"
+                          >
+                            {inspectingMedia ? "…" : "🤖 KI prüfen"}
+                          </button>
+                        )}
                         <select
                           className="kiss-select"
                           style={{ maxWidth: "360px", fontSize: "0.78rem" }}

@@ -247,35 +247,34 @@ The Hermes Auto-Organizer Dashboard Plugin integrates seamlessly into the Hermes
 
 ---
 
-### 2. The 4-Step Guided Organization Workflow
+### 2. KISS v2 1-Page Organization Flow (Dynamic Multi-Drive + Multimodal AI)
 
-The dashboard features a guided, safety-first 4-step wizard:
+The dashboard organizes your files in three clearly decoupled top-level areas (**🗂️ Dateiorganisation**, **☁️ Sync & Mirror**, **⚙️ System**):
 
-#### Step 1: Quelle & Ist-Stand (Source Detection & Ingestion)
-- **Proactive Storage Scan**: Hermes automatically identifies active local partitions, mounts, and Google Drive directories.
-- **Select Source Folders**: Choose unorganized dumpzones (e.g. `~/Downloads`, `~/Schreibtisch`) or specific workspace folders to analyze.
-- **Trigger Vectorization**: Click **"Embedding & Indexing starten"** to extract metadata and compute semantic embeddings in PostgreSQL (`pgvector` with HNSW).
+#### Zone 0 · Global Multi-Drive Concept (100% Dynamic Self-Discovery)
+- **Zero Hardcoding**: Dynamically discovers all mounted drives, XDG user folders (`Downloads`, `Desktop`, etc.), Syncthing LAN folders, and active Hermes profile AI models (`config.yaml` Vision / Audio / Triage slots).
+- **Automatic Storage Roles (User-Overridable)**:
+  - **`📥 Eingangs-Dumpzone`** (e.g. `Downloads`, `Schreibtisch`): Files and dropped folders (`MOVE_DIR`) are **never** stored in local subfolders of the dumpzone — they always route **out** to matching `TARGET_DRIVE`s.
+  - **`🗄️ Ziel-Laufwerk`**: Structured drives whose Level-1 & Level-2 folders form the global destination catalog. Misplaced files can also route cross-drive (`🔀 Cross-Drive`).
+  - **`🔒 Geschützt`**: Technical/agent workspaces excluded from automatic sorting.
+- **Cross-Drive KISS Logic Check**: Flags duplicate folder names across drives, symlink shortcuts, and sync policy mismatches before any move happens.
 
-#### Step 2: Organisationssystem & Baum-Freigabe (Target Tree Approval)
-- **Synthesized Ideal Tree**: Inspect the target folder structure generated from semantic clusters and historical file naming patterns.
-- **Interactive Multi-Level Tree Explorer**:
-  - View AI confidence matches (`⚡ 95%`) and underlying file count.
-  - Expand sub-branches (`▼` / `▶`) and inspect destination paths.
-  - Use the overlay switch button or right-click to approve (`🟢 Freigeben`), stage (`🟡 Als Vorschlag`), or exclude (`⚪ Nicht einbezogen`).
+#### Zone 1 · Arbeitsordner, 2-Stufen-Kaskade & Modus
+- **2-Stage Granularity Cascade**:
+  - **`📦 Stufe 1: Erst grob (Ebene-1-Hauptordner)`**: Route files first to their target drive and Level-1 top folder.
+  - **`🎯 Stufe 2: Fein (bis Unterordner)`**: Route directly into matching Level-2/3 subfolders (with automatic Level-1 fallback).
+- **1-Switch Autonomy Control**: Starts strictly in **`👁️ Manuell prüfen`**; **`⚡ Auto-Sort (≥90%)`** unlocks only after at least one manually accepted real run (`accepted_runs_count >= 1`) and automatically downgrades on any error, rollback, or folder drift.
 
-#### Step 3: Proaktive Filter-Regeln & Zuordnung (Rule Configuration)
-- **Parametric Rule Cards**: Review match conditions (MIME types, keywords, regex, date intervals) and target path templates.
-- **Live Match Previews**: View matched file tallies and target destination paths before executing any move.
+#### Zone 2 & 3 · Per-Drive Concept, KISS Pre-Sort Check & Expandable File Plan
+- **Full Host-System Paths Only**: Every source and destination displays the complete, untruncated host path (`word-break: break-all`) with 1-click copy buttons.
+- **Per-File Checkboxes & Pinning**: Exclude individual files, assign manual targets to `❓ Unklar` files, or permanently pin files in the top folder.
+- **On-Demand Multimodal Content Inspection (`🤖 Hermes-KI`)**: For cryptic photos (`IMG_*.jpg`), videos (`VID_*.mp4`), voice memos (`audio_*.m4a`), or scans, click **`🤖 Unklare Medien per Hermes-KI prüfen`** — `ffmpeg`/`ffprobe` extracts compact preview keyframes or 35s audio snippets, delegates analysis to the Vision/Audio models defined in your active Hermes profile, caches results by SHA-256, and immediately updates the sorting plan.
 
-#### Step 4: Simulation & Reorganisation (Dry-Run & Sandbox Execution)
-- **Safety Dry-Run**: Every move is pre-simulated and verified for collisions, cross-device (`EXDEV`) boundaries, and write permissions.
-- **Three Visualization Modes**:
-  1. **🌳 Visueller Reorganisations-Pfadbaum** (`VisualDryRunPathTree`): Direct file-by-file tree showing source $\to$ destination with branch connectors (`├──`, `└──`, `──▶`).
-  2. **🕸️ Obsidian Transfer Graph** (`ObsidianFlowGraph`): Particle flow canvas visualizing files streaming from dump sources to target organizational hubs.
-  3. **📑 Semantische Gruppen**: High-level semantic card overview for bulk approvals.
-- **Atomic Execution & 1-Click Rollback**:
-  - Click **"Ausführung starten"** to execute approved moves.
-  - Operations are logged to the LIFO journal. Click **"Journal & Rollback"** in the top bar to revert any batch instantly.
+#### Zone 4 · Atomic SHA-256 Execution & 1-Click LIFO Rollback
+- Every move executes through `AtomicExecutionRunner` with pre/post SHA-256 verification, cross-device (`EXDEV`) copy-verify-trash safety (`send2trash` / `.hermes_trash` — never permanent `rm`), and a 1-click LIFO rollback ledger.
+
+#### Standalone Program Area: ☁️ Sync & Mirror
+- Completely independent of file-organizer gating: 3-way Google Drive diff (`Local ↔ Snapshot ↔ GDrive`), duplicate-free in-place Drive updates, Deletion-Guard, and read-only Syncthing LAN overlap monitoring.
 
 ---
 

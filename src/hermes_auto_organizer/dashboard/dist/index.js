@@ -331,7 +331,40 @@
   .kiss-badge-yellow { background: rgba(234, 179, 8, 0.16); border-color: #eab308; color: #fde047 !important; }
   .kiss-badge-red { background: rgba(239, 68, 68, 0.16); border-color: #ef4444; color: #fca5a5 !important; }
   .kiss-badge-blue { background: rgba(56, 189, 248, 0.16); border-color: #38bdf8; color: #7dd3fc !important; }
+  .kiss-badge-purple { background: rgba(168, 85, 247, 0.18); border-color: #a855f7; color: #e9d5ff !important; }
   .kiss-badge-slate { background: rgba(148, 163, 184, 0.16); border-color: #64748b; color: #cbd5e1 !important; }
+  .kiss-btn-purple {
+    background: rgba(147, 51, 234, 0.25);
+    border-color: #a855f7;
+    color: #f3e8ff !important;
+  }
+  .kiss-btn-purple:hover:not(:disabled) {
+    background: rgba(147, 51, 234, 0.42);
+  }
+  .kiss-drive-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+    gap: 0.65rem;
+  }
+  .kiss-drive-tile {
+    background: rgba(2, 6, 23, 0.72);
+    border: 1px solid #334155;
+    border-radius: 0.5rem;
+    padding: 0.7rem 0.85rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+  }
+  .kiss-drive-tile.dumpzone {
+    border-left: 3px solid #eab308;
+  }
+  .kiss-drive-tile.target_drive {
+    border-left: 3px solid #38bdf8;
+  }
+  .kiss-drive-tile.protected {
+    border-left: 3px solid #64748b;
+    opacity: 0.85;
+  }
 
   /* Drive Concept Summary Card (Zone 1B) */
   .kiss-concept-card {
@@ -516,6 +549,91 @@
     document.head.appendChild(el);
   }
 
+  // src/components/GlobalConceptPanel.jsx
+  function roleMeta(role) {
+    if (role === "dumpzone") {
+      return { icon: "📥", label: "Eingangs-Dumpzone", badge: "kiss-badge-yellow" };
+    }
+    if (role === "protected") {
+      return { icon: "🔒", label: "Geschützt", badge: "kiss-badge-slate" };
+    }
+    return { icon: "🗄️", label: "Ziel-Laufwerk", badge: "kiss-badge-blue" };
+  }
+  function GlobalConceptPanel({
+    systemMap,
+    loading,
+    onRefresh,
+    onChangeDriveRole,
+    onIgnoreGlobalIssue,
+    onSelectDrive
+  }) {
+    const [expanded, setExpanded] = useState(true);
+    const [busyRolePath, setBusyRolePath] = useState(null);
+    if (!systemMap) {
+      return /* @__PURE__ */ h("section", { className: "kiss-card", "aria-label": "Globales Organisationskonzept" }, /* @__PURE__ */ h("div", { className: "kiss-card-header" }, /* @__PURE__ */ h("div", { className: "kiss-section-label" }, "🌐 Schritt 1 · Globales Multi-Drive-Organisationskonzept (dynamische Selbst-Erforschung)"), /* @__PURE__ */ h("button", { type: "button", className: "kiss-btn kiss-btn-xs", disabled: loading, onClick: onRefresh }, loading ? "Erforsche Laufwerke…" : "🔄 Neu einlesen")), /* @__PURE__ */ h("div", { style: { fontSize: "0.84rem", color: "#94a3b8" } }, loading ? "Erforsche alle gemounteten Laufwerke, Ebene 1 & 2, Syncthing & Hermes-Modelle…" : "Noch kein Systemkonzept geladen."));
+    }
+    const drives = systemMap.drives || [];
+    const counts = systemMap.counts || {};
+    const globalIssues = systemMap.cross_drive_issues || [];
+    const activeModels = systemMap.active_hermes_models && systemMap.active_hermes_models.slots || {};
+    const cliTools = systemMap.active_hermes_models && systemMap.active_hermes_models.cli_tools || {};
+    const totalTargetFolders = (counts.total_level1_folders || 0) + (counts.total_level2_folders || 0);
+    const handleRoleSelect = async (hostPath, newRole) => {
+      setBusyRolePath(hostPath);
+      try {
+        await onChangeDriveRole(hostPath, newRole);
+      } finally {
+        setBusyRolePath(null);
+      }
+    };
+    return /* @__PURE__ */ h("section", { className: "kiss-card", style: { borderColor: "#38bdf8" }, "aria-label": "Globales Multi-Drive Organisationskonzept" }, /* @__PURE__ */ h("div", { className: "kiss-card-header" }, /* @__PURE__ */ h("div", { style: { display: "flex", alignItems: "center", gap: "0.6rem", flexWrap: "wrap" } }, /* @__PURE__ */ h(
+      "button",
+      {
+        type: "button",
+        className: "kiss-btn-ghost kiss-btn-xs",
+        onClick: () => setExpanded((v) => !v),
+        "aria-expanded": expanded
+      },
+      expanded ? "▾ Zuklappen" : "▸ Aufklappen"
+    ), /* @__PURE__ */ h("div", null, /* @__PURE__ */ h("div", { className: "kiss-section-label" }, "🌐 Schritt 1 · Dynamisch erforschtes Gesamt-Organisationskonzept (", systemMap.node_id || "local", ")"), /* @__PURE__ */ h("div", { style: { fontSize: "0.82rem", color: "#cbd5e1", marginTop: "0.1rem" } }, systemMap.global_summary_de || "Alle Laufwerke (Ebene 1 & 2) sind dauerhaft im Sortier-Kontext · Dumpzones sortieren immer nach außen auf Ziel-Drives."))), /* @__PURE__ */ h("div", { className: "kiss-row" }, /* @__PURE__ */ h("span", { className: "kiss-badge kiss-badge-yellow" }, "📥 ", counts.dumpzones || 0, " Dumpzone(s)"), /* @__PURE__ */ h("span", { className: "kiss-badge kiss-badge-blue" }, "🗄️ ", counts.target_drives || 0, " Ziel-Drive(s)"), /* @__PURE__ */ h("span", { className: "kiss-badge kiss-badge-slate" }, "📁 ", totalTargetFolders, " Zielordner (E1/E2)"), globalIssues.length > 0 && /* @__PURE__ */ h("span", { className: "kiss-badge kiss-badge-yellow" }, "🧭 ", globalIssues.length, " Global-Hinweis(e)"), /* @__PURE__ */ h("button", { type: "button", className: "kiss-btn kiss-btn-xs", disabled: loading, onClick: onRefresh }, loading ? "Aktualisiere…" : "🔄 Neu erforschen"))), /* @__PURE__ */ h("div", { className: "kiss-stats-strip" }, /* @__PURE__ */ h("span", null, /* @__PURE__ */ h("strong", null, "🤖 Hermes-Profil-Modelle:")), activeModels.vision && activeModels.vision.configured ? /* @__PURE__ */ h("span", { className: "kiss-badge kiss-badge-purple" }, "👁️ Vision: ", activeModels.vision.model) : /* @__PURE__ */ h("span", { className: "kiss-badge kiss-badge-slate" }, "👁️ Vision: nicht konfiguriert"), activeModels.audio && activeModels.audio.configured ? /* @__PURE__ */ h("span", { className: "kiss-badge kiss-badge-purple" }, "🎙️ Audio/STT: ", activeModels.audio.model) : /* @__PURE__ */ h("span", { className: "kiss-badge kiss-badge-slate" }, "🎙️ Audio: nicht konfiguriert"), activeModels.triage && activeModels.triage.configured && /* @__PURE__ */ h("span", { className: "kiss-badge kiss-badge-blue" }, "🧠 Triage: ", activeModels.triage.model), /* @__PURE__ */ h("span", { className: "kiss-badge kiss-badge-slate" }, "🎬 CLI: ", cliTools.ffmpeg ? "ffmpeg ✓" : "ffmpeg ✗", " · ", cliTools.ffprobe ? "ffprobe ✓" : "ffprobe ✗")), expanded && /* @__PURE__ */ h("div", { style: { display: "flex", flexDirection: "column", gap: "0.75rem" } }, /* @__PURE__ */ h("div", { className: "kiss-drive-grid" }, drives.map((drv) => {
+      const rm = roleMeta(drv.role);
+      const l1 = drv.level1_signatures || [];
+      const l2Count = drv.level2_count || (drv.level2_signatures || []).length;
+      const stPeers = drv.syncthing_peers || [];
+      const gdMirrors = drv.gdrive_mirrors || [];
+      return /* @__PURE__ */ h("div", { key: drv.host_path, className: `kiss-drive-tile ${drv.role}` }, /* @__PURE__ */ h("div", { className: "kiss-row", style: { justifyContent: "space-between", alignItems: "flex-start" } }, /* @__PURE__ */ h("div", { style: { minWidth: 0, flex: 1 } }, /* @__PURE__ */ h("div", { className: "kiss-row", style: { gap: "0.35rem" } }, /* @__PURE__ */ h("strong", { style: { fontSize: "0.86rem" } }, rm.icon, " ", drv.label), /* @__PURE__ */ h("span", { className: `kiss-badge ${rm.badge}` }, rm.label)), /* @__PURE__ */ h("div", { className: "kiss-path kiss-path-muted", style: { fontSize: "0.74rem", marginTop: "0.15rem" } }, drv.host_path)), /* @__PURE__ */ h(CopyPathButton, { path: drv.host_path, label: "📋" })), /* @__PURE__ */ h("div", { className: "kiss-row", style: { justifyContent: "space-between" } }, /* @__PURE__ */ h(
+        "select",
+        {
+          className: "kiss-select",
+          style: { fontSize: "0.74rem", padding: "0.2rem 0.45rem" },
+          value: drv.role,
+          disabled: busyRolePath === drv.host_path,
+          onChange: (e) => handleRoleSelect(drv.host_path, e.target.value),
+          "aria-label": `Rolle für ${drv.host_path}`
+        },
+        /* @__PURE__ */ h("option", { value: "dumpzone" }, "📥 Eingangs-Dumpzone"),
+        /* @__PURE__ */ h("option", { value: "target_drive" }, "🗄️ Ziel-Laufwerk"),
+        /* @__PURE__ */ h("option", { value: "protected" }, "🔒 Geschützt (nie ändern)")
+      ), drv.role !== "protected" && /* @__PURE__ */ h(
+        "button",
+        {
+          type: "button",
+          className: "kiss-btn kiss-btn-xs",
+          onClick: () => onSelectDrive(drv.host_path)
+        },
+        "🔍 Prüfen"
+      )), (stPeers.length > 0 || gdMirrors.length > 0) && /* @__PURE__ */ h("div", { className: "kiss-row", style: { gap: "0.3rem" } }, stPeers.length > 0 && /* @__PURE__ */ h("span", { className: "kiss-badge kiss-badge-green" }, "🔄 Syncthing (", stPeers.join(", "), ")"), gdMirrors.map((m, i) => /* @__PURE__ */ h("span", { key: `gd-${i}`, className: "kiss-badge kiss-badge-blue" }, "☁️ GDrive: ", m))), /* @__PURE__ */ h("div", { style: { fontSize: "0.76rem", color: "#cbd5e1" } }, l1.length > 0 ? /* @__PURE__ */ h("span", null, /* @__PURE__ */ h("strong", null, "Ebene 1 (", l1.length, "):"), " ", l1.slice(0, 6).map((f) => f.name).join(", "), l1.length > 6 ? ` … (+${l1.length - 6})` : "", l2Count > 0 ? ` · Ebene 2: ${l2Count} Unterordner` : "") : /* @__PURE__ */ h("span", { style: { color: "#94a3b8" } }, drv.loose_root_files_count || 0, " lose Datei(en) · keine Unterordner")));
+    })), globalIssues.length > 0 && /* @__PURE__ */ h("div", { className: "kiss-logic-card" }, /* @__PURE__ */ h("div", { className: "kiss-card-header" }, /* @__PURE__ */ h("strong", { style: { fontSize: "0.86rem", color: "#fde047" } }, "🧭 Laufwerksübergreifender KISS-Logik-Check (", globalIssues.length, " Hinweis(e))")), globalIssues.map((iss) => /* @__PURE__ */ h("div", { key: iss.issue_key, className: "kiss-logic-item" }, /* @__PURE__ */ h("div", { className: "kiss-row", style: { justifyContent: "space-between" } }, /* @__PURE__ */ h("strong", { style: { fontSize: "0.84rem" } }, iss.title_de), /* @__PURE__ */ h(
+      "button",
+      {
+        type: "button",
+        className: "kiss-btn-ghost kiss-btn-xs",
+        onClick: () => onIgnoreGlobalIssue(iss.issue_key)
+      },
+      "✓ Gewollt / Ignorieren"
+    )), /* @__PURE__ */ h("div", { style: { fontSize: "0.8rem", color: "#cbd5e1" } }, iss.explanation_de), iss.recommendation_de && /* @__PURE__ */ h("div", { style: { fontSize: "0.78rem", color: "#86efac" } }, /* @__PURE__ */ h("strong", null, "Empfehlung:"), " ", iss.recommendation_de))))));
+  }
+
   // src/components/DriveConceptCard.jsx
   function DriveConceptCard({
     concept,
@@ -628,6 +746,48 @@
     if (tier === "review") return /* @__PURE__ */ h("span", { className: "kiss-badge kiss-badge-yellow" }, "🔍 ", pct, "% Prüfen");
     return /* @__PURE__ */ h("span", { className: "kiss-badge kiss-badge-slate" }, "❓ Unklar");
   }
+  function renderActionBadge(badge, idx) {
+    let cls = "kiss-badge kiss-badge-slate";
+    if (badge.includes("KI-geprüft")) cls = "kiss-badge kiss-badge-purple";
+    else if (badge.includes("Cross-Drive")) cls = "kiss-badge kiss-badge-blue";
+    else if (badge.includes("Ganzer Ordner") || badge.includes("KISS-Struktur")) cls = "kiss-badge kiss-badge-yellow";
+    else if (badge.includes("Kollision")) cls = "kiss-badge kiss-badge-red";
+    return /* @__PURE__ */ h("span", { key: idx, className: cls }, badge);
+  }
+  var INSPECTABLE_EXTS = /* @__PURE__ */ new Set([
+    ".jpg",
+    ".jpeg",
+    ".png",
+    ".webp",
+    ".bmp",
+    ".tiff",
+    ".tif",
+    ".gif",
+    ".mp4",
+    ".mov",
+    ".mkv",
+    ".webm",
+    ".avi",
+    ".m4v",
+    ".mp3",
+    ".m4a",
+    ".wav",
+    ".ogg",
+    ".flac",
+    ".aac",
+    ".opus",
+    ".pdf",
+    ".docx",
+    ".txt",
+    ".md",
+    ".csv"
+  ]);
+  function isInspectableMediaFile(act) {
+    if (!act || !act.file_name || act.file_name.endsWith("/")) return false;
+    const dot = act.file_name.lastIndexOf(".");
+    if (dot < 0) return false;
+    return INSPECTABLE_EXTS.has(act.file_name.slice(dot).toLowerCase());
+  }
   function ExpandablePlanTree({
     manifest,
     selectedIds,
@@ -636,7 +796,10 @@
     onSelectPreset,
     onPinFile,
     customTargets,
-    onSetCustomTarget
+    onSetCustomTarget,
+    onInspectMedia,
+    inspectingMedia,
+    activeModels
   }) {
     const [tierFilter, setTierFilter] = useState("all");
     const [searchQuery, setSearchQuery] = useState("");
@@ -736,7 +899,7 @@
             onChange: (e) => onToggleFile(act.action_id, e.target.checked),
             "aria-label": `${act.file_name} in Sortierung aufnehmen`
           }
-        ), /* @__PURE__ */ h("strong", { style: { fontSize: "0.88rem" } }, act.file_name), /* @__PURE__ */ h("span", { style: { fontSize: "0.76rem", color: "#94a3b8" } }, "(", formatBytes(act.size_bytes), ")"), tierBadge(act.tier, act.confidence), (act.badges || []).map((b, idx) => /* @__PURE__ */ h("span", { key: idx, className: "kiss-badge kiss-badge-slate" }, b))), /* @__PURE__ */ h("div", { className: "kiss-row" }, !act.is_structure_fix && /* @__PURE__ */ h(
+        ), /* @__PURE__ */ h("strong", { style: { fontSize: "0.88rem" } }, act.file_name), /* @__PURE__ */ h("span", { style: { fontSize: "0.76rem", color: "#94a3b8" } }, "(", formatBytes(act.size_bytes), ")"), tierBadge(act.tier, act.confidence), (act.badges || []).map((b, idx) => renderActionBadge(b, idx))), /* @__PURE__ */ h("div", { className: "kiss-row" }, !act.is_structure_fix && /* @__PURE__ */ h(
           "button",
           {
             type: "button",
@@ -747,9 +910,27 @@
           "📌 Im Top-Ordner pinnen"
         ), /* @__PURE__ */ h(CopyPathButton, { path: act.source_host_path, label: "📋 Quelle" }), /* @__PURE__ */ h(CopyPathButton, { path: act.target_host_path, label: "📋 Ziel" }))), /* @__PURE__ */ h("div", { className: "kiss-diff-box" }, /* @__PURE__ */ h("div", { className: "kiss-diff-line" }, /* @__PURE__ */ h("span", { className: "kiss-diff-label" }, "Von:"), /* @__PURE__ */ h("span", { className: "kiss-path kiss-path-muted" }, act.source_host_path)), /* @__PURE__ */ h("div", { className: "kiss-diff-line" }, /* @__PURE__ */ h("span", { className: "kiss-diff-label" }, "Nach:"), renderHighlightedTarget(act.source_host_path, act.target_host_path)), /* @__PURE__ */ h("div", { style: { fontSize: "0.78rem", color: "#cbd5e1", marginTop: "0.15rem" } }, /* @__PURE__ */ h("strong", null, "Grund:"), " ", act.reason_de)));
       })));
-    }), filteredUnclear.length > 0 && /* @__PURE__ */ h("div", { className: "kiss-group", style: { borderColor: "#64748b" } }, /* @__PURE__ */ h("div", { className: "kiss-group-header", onClick: () => toggleExpand("__unclear__") }, /* @__PURE__ */ h("div", { className: "kiss-group-left" }, /* @__PURE__ */ h("span", { style: { fontWeight: 700, color: "#94a3b8" } }, expandedGroups.__unclear__ !== false ? "▾" : "▸"), /* @__PURE__ */ h("div", null, /* @__PURE__ */ h("strong", { style: { fontSize: "0.88rem" } }, "❓ Unklare Dateien — bleiben standardmäßig unberührt (", filteredUnclear.length, ")"), /* @__PURE__ */ h("div", { style: { fontSize: "0.78rem", color: "#94a3b8" } }, "Kein blindes Raten aus Dateinamen. Du kannst optional manuell einen Zielordner wählen und das Häkchen setzen.")))), expandedGroups.__unclear__ !== false && /* @__PURE__ */ h("div", { className: "kiss-file-list" }, filteredUnclear.map((act) => {
+    }), filteredUnclear.length > 0 && /* @__PURE__ */ h("div", { className: "kiss-group", style: { borderColor: "#64748b" } }, /* @__PURE__ */ h("div", { className: "kiss-group-header", onClick: () => toggleExpand("__unclear__") }, /* @__PURE__ */ h("div", { className: "kiss-group-left" }, /* @__PURE__ */ h("span", { style: { fontWeight: 700, color: "#94a3b8" } }, expandedGroups.__unclear__ !== false ? "▾" : "▸"), /* @__PURE__ */ h("div", null, /* @__PURE__ */ h("strong", { style: { fontSize: "0.88rem" } }, "❓ Unklare Dateien — bleiben standardmäßig unberührt (", filteredUnclear.length, ")"), /* @__PURE__ */ h("div", { style: { fontSize: "0.78rem", color: "#94a3b8" } }, "Kein blindes Raten aus Dateinamen. Du kannst Medieninhalte optional per Hermes-Profil-KI prüfen oder manuell zuweisen."))), onInspectMedia && filteredUnclear.some(isInspectableMediaFile) && /* @__PURE__ */ h(
+      "button",
+      {
+        type: "button",
+        className: "kiss-btn kiss-btn-purple kiss-btn-xs",
+        disabled: inspectingMedia,
+        onClick: (e) => {
+          e.stopPropagation();
+          const mediaIds = filteredUnclear.filter(isInspectableMediaFile).slice(0, 10).map((a) => a.action_id);
+          onInspectMedia(mediaIds);
+        },
+        title: activeModels && activeModels.vision && activeModels.vision.configured ? `Prüft Bilder/Videos/Audio über Hermes-Modell (${activeModels.vision.model})` : "Prüft Medieninhalte über das konfigurierte Hermes-Profil"
+      },
+      inspectingMedia ? "🤖 Analysiere Inhalte…" : `🤖 Unklare Medien per Hermes-KI prüfen (${Math.min(
+        10,
+        filteredUnclear.filter(isInspectableMediaFile).length
+      )})`
+    )), expandedGroups.__unclear__ !== false && /* @__PURE__ */ h("div", { className: "kiss-file-list" }, filteredUnclear.map((act) => {
       const chosenTarget = customTargets[act.action_id] || "";
       const isChecked = selectedIds.has(act.action_id) && Boolean(chosenTarget);
+      const canInspect = Boolean(onInspectMedia) && isInspectableMediaFile(act);
       return /* @__PURE__ */ h("div", { key: act.action_id, className: `kiss-file-row ${isChecked ? "" : "excluded"}` }, /* @__PURE__ */ h("div", { className: "kiss-file-top" }, /* @__PURE__ */ h("div", { className: "kiss-row" }, /* @__PURE__ */ h(
         "input",
         {
@@ -760,7 +941,17 @@
           onChange: (e) => onToggleFile(act.action_id, e.target.checked),
           "aria-label": `Unklare Datei ${act.file_name} manuell verschieben`
         }
-      ), /* @__PURE__ */ h("strong", { style: { fontSize: "0.86rem" } }, act.file_name), /* @__PURE__ */ h("span", { style: { fontSize: "0.76rem", color: "#94a3b8" } }, "(", formatBytes(act.size_bytes), ")"), /* @__PURE__ */ h("span", { className: "kiss-badge kiss-badge-slate" }, "❓ Bleibt im Top-Ordner")), /* @__PURE__ */ h("div", { className: "kiss-row" }, /* @__PURE__ */ h(
+      ), /* @__PURE__ */ h("strong", { style: { fontSize: "0.86rem" } }, act.file_name), /* @__PURE__ */ h("span", { style: { fontSize: "0.76rem", color: "#94a3b8" } }, "(", formatBytes(act.size_bytes), ")"), /* @__PURE__ */ h("span", { className: "kiss-badge kiss-badge-slate" }, "❓ Bleibt unberührt"), (act.badges || []).map((b, idx) => renderActionBadge(b, idx))), /* @__PURE__ */ h("div", { className: "kiss-row" }, canInspect && /* @__PURE__ */ h(
+        "button",
+        {
+          type: "button",
+          className: "kiss-btn kiss-btn-purple kiss-btn-xs",
+          disabled: inspectingMedia,
+          onClick: () => onInspectMedia([act.action_id]),
+          title: "Inhalt dieser Datei (Bild/Video/Audio/PDF) via Hermes-KI erkennen"
+        },
+        inspectingMedia ? "…" : "🤖 KI prüfen"
+      ), /* @__PURE__ */ h(
         "select",
         {
           className: "kiss-select",
@@ -841,8 +1032,12 @@
   // src/views/OrganizerView.jsx
   function OrganizerView({ onNotice }) {
     const [mounts, setMounts] = useState([]);
+    const [systemMap, setSystemMap] = useState(null);
+    const [loadingConcept, setLoadingConcept] = useState(false);
     const [hostPath, setHostPath] = useState("");
+    const [granularity, setGranularity] = useState("stage_2_fine");
     const [loading, setLoading] = useState(false);
+    const [inspectingMedia, setInspectingMedia] = useState(false);
     const [executing, setExecuting] = useState(false);
     const [busyRollbackId, setBusyRollbackId] = useState(null);
     const [manifest, setManifest] = useState(null);
@@ -853,15 +1048,32 @@
     const [appliedFixKeys, setAppliedFixKeys] = useState([]);
     const [selectedIds, setSelectedIds] = useState(/* @__PURE__ */ new Set());
     const [customTargets, setCustomTargets] = useState({});
+    const loadSystemConcept = useCallback(async () => {
+      setLoadingConcept(true);
+      try {
+        const res = await apiCall("/organizer/system-concept");
+        if (res && res.system_map) {
+          setSystemMap(res.system_map);
+          const drives = res.system_map.drives || [];
+          if (!hostPath && drives.length > 0) {
+            const firstDump = drives.find((d) => d.role === "dumpzone");
+            setHostPath((firstDump || drives[0]).host_path);
+          }
+        }
+      } catch (err) {
+        onNotice(`Systemkonzept konnte nicht geladen werden: ${err.message}`, true);
+      } finally {
+        setLoadingConcept(false);
+      }
+    }, [hostPath, onNotice]);
     useEffect(() => {
+      loadSystemConcept();
       apiCall("/system/overview").then((res) => {
         const list = res && res.mounts || [];
         const usable = list.filter((m) => m.accessible && m.is_writable);
         setMounts(usable);
-        if (!hostPath && usable.length > 0) {
-          setHostPath(usable[0].host_path);
-        }
-      }).catch((err) => onNotice(`Mounts konnten nicht geladen werden: ${err.message}`, true));
+      }).catch(() => {
+      });
     }, []);
     const loadBatches = useCallback(async (pathToLoad) => {
       try {
@@ -872,22 +1084,14 @@
         setBatches([]);
       }
     }, []);
-    const evaluatePath = useCallback(async (targetPath, fixKeys = []) => {
-      const clean = (targetPath || "").trim();
-      if (!clean) {
-        onNotice("Bitte zuerst einen Host-Ordnerpfad auswählen oder eingeben.", true);
-        return;
-      }
-      setLoading(true);
-      try {
-        const res = await apiCall("/organizer/evaluate", {
-          method: "POST",
-          body: JSON.stringify({ host_path: clean, apply_logic_fixes: fixKeys })
-        });
+    const applyManifestResponse = useCallback(
+      async (res) => {
         const m = res.manifest;
+        if (!m) return;
         setManifest(m);
         setMarkdownExport(res.markdown || "");
         setTrustRecord(res.trust_record || null);
+        if (res.system_map) setSystemMap(res.system_map);
         setCustomTargets({});
         const defaults = /* @__PURE__ */ new Set();
         (m.groups || []).forEach((g) => {
@@ -897,12 +1101,86 @@
         });
         setSelectedIds(defaults);
         await loadBatches(m.root_host_path);
+      },
+      [loadBatches]
+    );
+    const evaluatePath = useCallback(
+      async (targetPath, fixKeys = [], granOverride = null) => {
+        const clean = (targetPath || "").trim();
+        if (!clean) {
+          onNotice("Bitte zuerst einen Host-Ordnerpfad auswählen oder eingeben.", true);
+          return;
+        }
+        const activeGran = granOverride || granularity;
+        setLoading(true);
+        try {
+          const res = await apiCall("/organizer/evaluate", {
+            method: "POST",
+            body: JSON.stringify({
+              host_path: clean,
+              apply_logic_fixes: fixKeys,
+              granularity: activeGran
+            })
+          });
+          await applyManifestResponse(res);
+        } catch (err) {
+          onNotice(`Evaluierung fehlgeschlagen: ${err.message}`, true);
+        } finally {
+          setLoading(false);
+        }
+      },
+      [applyManifestResponse, granularity, onNotice]
+    );
+    const handleChangeDriveRole = async (driveHostPath, newRole) => {
+      try {
+        const res = await apiCall("/organizer/drive-role", {
+          method: "POST",
+          body: JSON.stringify({ host_path: driveHostPath, role: newRole })
+        });
+        if (res && res.system_map) setSystemMap(res.system_map);
+        onNotice(`Laufwerksrolle für ${driveHostPath} auf '${newRole}' aktualisiert.`);
+        if (manifest) {
+          await evaluatePath(manifest.root_host_path, appliedFixKeys);
+        }
       } catch (err) {
-        onNotice(`Evaluierung fehlgeschlagen: ${err.message}`, true);
-      } finally {
-        setLoading(false);
+        onNotice(`Rollenwechsel fehlgeschlagen: ${err.message}`, true);
       }
-    }, [loadBatches, onNotice]);
+    };
+    const handleIgnoreGlobalIssue = async (issueKey) => {
+      try {
+        const res = await apiCall("/organizer/global-logic-issues/ignore", {
+          method: "POST",
+          body: JSON.stringify({ issue_key: issueKey })
+        });
+        if (res && res.system_map) setSystemMap(res.system_map);
+        onNotice("Globaler Struktur-Hinweis als gewollt gespeichert.");
+      } catch (err) {
+        onNotice(`Fehler beim Ignorieren: ${err.message}`, true);
+      }
+    };
+    const handleInspectMedia = async (actionIds = null) => {
+      if (!manifest) return;
+      setInspectingMedia(true);
+      try {
+        const res = await apiCall("/organizer/inspect-media", {
+          method: "POST",
+          body: JSON.stringify({
+            manifest_id: manifest.manifest_id,
+            action_ids: actionIds,
+            max_files: 10
+          })
+        });
+        await applyManifestResponse(res);
+        const errNote = res.error_count > 0 ? ` (${res.error_count} Fehler)` : "";
+        onNotice(
+          `🤖 Hermes-KI-Medienprüfung abgeschlossen: ${res.inspected_count} Datei(en) analysiert` + (res.cached_count > 0 ? ` (${res.cached_count} aus SHA-256-Cache)` : "") + `${errNote}.`
+        );
+      } catch (err) {
+        onNotice(`KI-Medienprüfung fehlgeschlagen: ${err.message}`, true);
+      } finally {
+        setInspectingMedia(false);
+      }
+    };
     const handleToggleApplyFix = (issueKey) => {
       const next = appliedFixKeys.includes(issueKey) ? appliedFixKeys.filter((k) => k !== issueKey) : [...appliedFixKeys, issueKey];
       setAppliedFixKeys(next);
@@ -1070,7 +1348,53 @@
     };
     const canAutoSort = Boolean(trustRecord && trustRecord.can_enable_auto_sort);
     const currentMode = trustRecord && trustRecord.mode || "manual_review";
-    return /* @__PURE__ */ h(Fragment, null, /* @__PURE__ */ h("section", { className: "kiss-card", "aria-label": "Arbeitsordner und Modus wählen" }, /* @__PURE__ */ h("div", { className: "kiss-section-label" }, "1 · Arbeitsordner (Host-Pfad) & Modus wählen"), mounts.length > 0 && /* @__PURE__ */ h("div", { className: "kiss-row" }, mounts.slice(0, 8).map((m) => /* @__PURE__ */ h(
+    const discoveredDrives = systemMap && systemMap.drives || [];
+    const dumpzoneDrives = discoveredDrives.filter((d) => d.role === "dumpzone");
+    const targetDrives = discoveredDrives.filter((d) => d.role === "target_drive");
+    const activeModels = systemMap && systemMap.active_hermes_models && systemMap.active_hermes_models.slots || {};
+    return /* @__PURE__ */ h(Fragment, null, /* @__PURE__ */ h(
+      GlobalConceptPanel,
+      {
+        systemMap,
+        loading: loadingConcept,
+        onRefresh: loadSystemConcept,
+        onChangeDriveRole: handleChangeDriveRole,
+        onIgnoreGlobalIssue: handleIgnoreGlobalIssue,
+        onSelectDrive: (drvPath) => {
+          setHostPath(drvPath);
+          setAppliedFixKeys([]);
+          evaluatePath(drvPath, [], granularity);
+        }
+      }
+    ), /* @__PURE__ */ h("section", { className: "kiss-card", "aria-label": "Arbeitsordner und Modus wählen" }, /* @__PURE__ */ h("div", { className: "kiss-section-label" }, "2 · Arbeitsordner (Host-Pfad), Sortier-Stufe & Modus wählen"), dumpzoneDrives.length > 0 && /* @__PURE__ */ h("div", { className: "kiss-row" }, /* @__PURE__ */ h("span", { style: { fontSize: "0.74rem", fontWeight: 700, color: "#fde047" } }, "📥 Eingangs-Dumpzones leeren:"), dumpzoneDrives.map((d) => /* @__PURE__ */ h(
+      "button",
+      {
+        key: d.host_path,
+        type: "button",
+        className: `kiss-pill ${hostPath === d.host_path ? "active" : ""}`,
+        onClick: () => {
+          setHostPath(d.host_path);
+          setAppliedFixKeys([]);
+          evaluatePath(d.host_path, [], granularity);
+        }
+      },
+      "📥 ",
+      d.label
+    ))), targetDrives.length > 0 ? /* @__PURE__ */ h("div", { className: "kiss-row" }, /* @__PURE__ */ h("span", { style: { fontSize: "0.74rem", fontWeight: 700, color: "#7dd3fc" } }, "🗄️ Ziel-Laufwerke fein-sortieren:"), targetDrives.map((d) => /* @__PURE__ */ h(
+      "button",
+      {
+        key: d.host_path,
+        type: "button",
+        className: `kiss-pill ${hostPath === d.host_path ? "active" : ""}`,
+        onClick: () => {
+          setHostPath(d.host_path);
+          setAppliedFixKeys([]);
+          evaluatePath(d.host_path, [], granularity);
+        }
+      },
+      "🗄️ ",
+      d.label
+    ))) : mounts.length > 0 && /* @__PURE__ */ h("div", { className: "kiss-row" }, mounts.slice(0, 8).map((m) => /* @__PURE__ */ h(
       "button",
       {
         key: m.host_path,
@@ -1079,12 +1403,34 @@
         onClick: () => {
           setHostPath(m.host_path);
           setAppliedFixKeys([]);
-          evaluatePath(m.host_path, []);
+          evaluatePath(m.host_path, [], granularity);
         }
       },
       "📂 ",
       m.label
-    ))), /* @__PURE__ */ h("div", { className: "kiss-row" }, /* @__PURE__ */ h(
+    ))), /* @__PURE__ */ h("div", { className: "kiss-row", role: "group", "aria-label": "Sortier-Stufe wählen" }, /* @__PURE__ */ h("span", { style: { fontSize: "0.74rem", fontWeight: 700, color: "#94a3b8" } }, "Sortier-Tiefe:"), /* @__PURE__ */ h(
+      "button",
+      {
+        type: "button",
+        className: `kiss-btn kiss-btn-xs ${granularity === "stage_1_coarse" ? "kiss-btn-primary" : ""}`,
+        onClick: () => {
+          setGranularity("stage_1_coarse");
+          if (manifest) evaluatePath(manifest.root_host_path, appliedFixKeys, "stage_1_coarse");
+        }
+      },
+      "📦 Stufe 1: Erst grob (Ebene-1-Hauptordner)"
+    ), /* @__PURE__ */ h(
+      "button",
+      {
+        type: "button",
+        className: `kiss-btn kiss-btn-xs ${granularity === "stage_2_fine" ? "kiss-btn-primary" : ""}`,
+        onClick: () => {
+          setGranularity("stage_2_fine");
+          if (manifest) evaluatePath(manifest.root_host_path, appliedFixKeys, "stage_2_fine");
+        }
+      },
+      "🎯 Stufe 2: Fein (bis Unterordner)"
+    )), /* @__PURE__ */ h("div", { className: "kiss-row" }, /* @__PURE__ */ h(
       "input",
       {
         type: "text",
@@ -1100,7 +1446,7 @@
         type: "button",
         className: "kiss-btn kiss-btn-primary",
         disabled: loading,
-        onClick: () => evaluatePath(hostPath, appliedFixKeys)
+        onClick: () => evaluatePath(hostPath, appliedFixKeys, granularity)
       },
       loading ? "Lese Baum ein…" : "🔍 Baum einlesen & Logik prüfen"
     )), manifest && /* @__PURE__ */ h("div", { className: "kiss-row", style: { justifyContent: "space-between" } }, /* @__PURE__ */ h("div", { className: "kiss-stats-strip" }, /* @__PURE__ */ h("span", null, "📂 ", /* @__PURE__ */ h("strong", null, manifest.profile_summary.subdirs_count), " Unterordner"), /* @__PURE__ */ h("span", null, "📄 ", /* @__PURE__ */ h("strong", null, manifest.profile_summary.loose_root_files_count), " lose Top-Dateien"), /* @__PURE__ */ h("span", null, "✅ ", /* @__PURE__ */ h("strong", null, manifest.counts.high_confidence_count), " Sicher ≥90%"), /* @__PURE__ */ h("span", null, "❓ ", /* @__PURE__ */ h("strong", null, manifest.counts.unclear_count), " Unklar"), /* @__PURE__ */ h("span", null, "🏔️ Max. Tiefe: ", /* @__PURE__ */ h("strong", null, manifest.profile_summary.max_depth))), /* @__PURE__ */ h("div", { className: "kiss-row", role: "group", "aria-label": "Workflow-Modus" }, /* @__PURE__ */ h(
@@ -1149,7 +1495,10 @@
         onSelectPreset: handleSelectPreset,
         onPinFile: (p) => handlePinFile(p, true),
         customTargets,
-        onSetCustomTarget: (aid, dir) => setCustomTargets((prev) => ({ ...prev, [aid]: dir }))
+        onSetCustomTarget: (aid, dir) => setCustomTargets((prev) => ({ ...prev, [aid]: dir })),
+        onInspectMedia: handleInspectMedia,
+        inspectingMedia,
+        activeModels
       }
     ), (manifest || batches.length > 0) && /* @__PURE__ */ h(
       RunEvaluationBar,

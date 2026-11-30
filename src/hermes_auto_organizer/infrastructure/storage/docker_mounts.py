@@ -92,6 +92,14 @@ KNOWN_HERMES_MOUNTS: List[Dict[str, Any]] = [
         "description": "Archivierte Dokumente, Verträge und Steuerunterlagen",
     },
     {
+        "host_path": "/media/xchg",
+        "container_path": "/opt/data/xchg",
+        "rw": True,
+        "label": "Exchange Mesh (xchg)",
+        "category": "Storage Root",
+        "description": "Geteilte LAN-Austausch-Partition",
+    },
+    {
         "host_path": "/media/xchg/ai-agents-workspaces",
         "container_path": "/opt/data/agents-workspaces",
         "rw": True,
@@ -210,43 +218,72 @@ class DockerMountService:
 
         discovered_mounts: List[Dict[str, Any]] = []
 
-        # 1. Try querying Docker socket
-        if os.path.exists(self.docker_socket_path):
-            try:
-                opener = urllib.request.build_opener(_UnixHTTPHandler(self.docker_socket_path))
-                # Probe hermes-dashboard or inspect container
-                target_container = os.getenv("HOSTNAME", "hermes-dashboard")
-                url = f"unix://localhost/containers/{target_container}/json"
-                req = urllib.request.Request(url)
-                with opener.open(req, timeout=1.5) as resp:
-                    cdata = json.loads(resp.read().decode("utf-8"))
-                    raw_mounts = cdata.get("Mounts", [])
-                    for m in raw_mounts:
-                        src = m.get("Source", "")
-                        dst = m.get("Destination", "")
-                        if dst in ("/var/run/docker.sock", "/run/docker.sock", "/mcp"):
-                            continue
-                        
-                        match_known = next(
-                            (k for k in KNOWN_HERMES_MOUNTS if k["container_path"] == dst or k["host_path"] == src),
-                            None
-                        )
-                        label = match_known["label"] if match_known else Path(dst).name.capitalize()
-                        cat = match_known["category"] if match_known else "Custom Mount"
-                        desc = match_known["description"] if match_known else f"Mount {src} -> {dst}"
+        # 1. Try querying Docker socket dynamically (works with bridge or host networking)
+        _TECHNICAL_SKIP_DESTS = (
+            "/var/run/docker.sock",
+            "/run/docker.sock",
+            "/mcp",
+            "/etc/",
+            "/usr/",
+            "/run/",
+            "/proc",
+            "/sys",
+        )
+        if self._is_in_container and os.path.exists(self.docker_socket_path):
+            opener = urllib.request.build_opener(_UnixHTTPHandler(self.docker_socket_path))
+            candidates: List[str] = []
+            env_host = os.getenv("HOSTNAME", "").strip()
+            if env_host:
+                candidates.append(env_host)
+            for fallback_name in ("hermes-dashboard", "hermes-gateway"):
+                if fallback_name not in candidates:
+                    candidates.append(fallback_name)
 
-                        discovered_mounts.append({
-                            "host_path": src,
-                            "container_path": dst,
-                            "rw": bool(m.get("RW", True)),
-                            "label": label,
-                            "category": cat,
-                            "description": desc,
-                        })
-            except Exception as exc:
-                logger.debug("Could not query docker socket %s: %s", self.docker_socket_path, exc)
+            for target_container in candidates:
+                try:
+                    url = f"unix://localhost/containers/{target_container}/json"
+                    req = urllib.request.Request(url)
+                    with opener.open(req, timeout=1.5) as resp:
+                        cdata = json.loads(resp.read().decode("utf-8"))
+                        raw_mounts = cdata.get("Mounts", [])
+                        for m in raw_mounts:
+                            src = m.get("Source", "")
+                            dst = m.get("Destination", "")
+                            if not src or not dst:
+                                continue
+                            if any(dst == s or dst.startswith(s) for s in _TECHNICAL_SKIP_DESTS):
+                                continue
+                            # Skip hidden dot-config bind mounts (e.g. .config/gcloud, .gemini)
+                            dst_base = Path(dst).name
+                            if dst_base.startswith(".") and dst != "/opt/data":
+                                continue
 
-        # 2. Fallback to KNOWN_HERMES_MOUNTS if socket query did not yield mounts
+                            match_known = next(
+                                (k for k in KNOWN_HERMES_MOUNTS if k["container_path"] == dst or k["host_path"] == src),
+                                None,
+                            )
+                            label = match_known["label"] if match_known else (Path(src).name or dst)
+                            cat = match_known["category"] if match_known else "Discovered Mount"
+                            desc = match_known["description"] if match_known else f"Dynamisch erkannter Mount ({src})"
+
+                            discovered_mounts.append({
+                                "host_path": src,
+                                "container_path": dst,
+                                "rw": bool(m.get("RW", True)),
+                                "label": label,
+                                "category": cat,
+                                "description": desc,
+                            })
+                        if discovered_mounts:
+                            break
+                except Exception as exc:
+                    logger.debug("Could not query docker socket for '%s': %s", target_container, exc)
+
+        # 1b. Direct host dynamic discovery (XDG user-dirs + mounted /media, /mnt, /Volumes partitions)
+        if not discovered_mounts and not self._is_in_container:
+            discovered_mounts = self._discover_host_mounts_dynamically()
+
+        # 2. Fallback to KNOWN_HERMES_MOUNTS if dynamic discovery yielded nothing
         if not discovered_mounts:
             discovered_mounts = [dict(m) for m in KNOWN_HERMES_MOUNTS]
 
@@ -303,6 +340,81 @@ class DockerMountService:
 
         self._cached_mounts = enriched
         return enriched
+
+    def _discover_host_mounts_dynamically(self) -> List[Dict[str, Any]]:
+        """Discover XDG user directories and mounted data partitions on any Linux/macOS host (zero hardcoding)."""
+        found: List[Dict[str, Any]] = []
+        seen_paths: set[str] = set()
+        home = Path.home()
+
+        def _add(p: Path, label: str, category: str, desc: str, xdg_key: Optional[str] = None) -> None:
+            try:
+                norm = str(p.expanduser().resolve())
+            except OSError:
+                return
+            if norm in seen_paths or not os.path.isdir(norm):
+                return
+            seen_paths.add(norm)
+            entry: Dict[str, Any] = {
+                "host_path": norm,
+                "container_path": norm,
+                "rw": os.access(norm, os.W_OK),
+                "label": label,
+                "category": category,
+                "description": desc,
+            }
+            if xdg_key:
+                entry["xdg_key"] = xdg_key
+            found.append(entry)
+
+        # 1. XDG user-dirs.dirs (language-agnostic: Downloads/Desktop/Schreibtisch/Dokumente/...)
+        xdg_file = home / ".config" / "user-dirs.dirs"
+        if xdg_file.exists():
+            try:
+                for line in xdg_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    line = line.strip()
+                    if not line or line.startswith("#") or "=" not in line:
+                        continue
+                    key, raw_val = line.split("=", 1)
+                    key = key.strip()
+                    if key not in {
+                        "XDG_DOWNLOAD_DIR",
+                        "XDG_DESKTOP_DIR",
+                        "XDG_DOCUMENTS_DIR",
+                        "XDG_PICTURES_DIR",
+                        "XDG_VIDEOS_DIR",
+                        "XDG_MUSIC_DIR",
+                    }:
+                        continue
+                    val = raw_val.strip().strip('"').replace("$HOME", str(home))
+                    p = Path(val)
+                    cat = "Dumpzone" if key in {"XDG_DOWNLOAD_DIR", "XDG_DESKTOP_DIR"} else "Home Directory"
+                    _add(p, p.name or key, cat, f"XDG {key}", xdg_key=key)
+            except OSError:
+                pass
+
+        # 2. Mounted partitions under /media, /mnt, /Volumes (via /proc/mounts or direct listing)
+        proc_mounts = Path("/proc/mounts")
+        if proc_mounts.exists():
+            try:
+                for line in proc_mounts.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    parts = line.split()
+                    if len(parts) < 3:
+                        continue
+                    mp = parts[1].replace("\\040", " ")
+                    fstype = parts[2]
+                    if fstype in {"tmpfs", "devtmpfs", "proc", "sysfs", "squashfs", "overlay", "cgroup2"}:
+                        continue
+                    if mp.startswith(("/media/", "/mnt/", "/Volumes/")):
+                        p = Path(mp)
+                        _add(p, p.name or mp, "Storage Root", f"Gemountete Partition ({fstype})")
+            except OSError:
+                pass
+
+        # Also preserve any KNOWN_HERMES_MOUNTS entries that exist locally if dynamic scan found none
+        if not found:
+            return []
+        return found
 
     def translate_to_container_path(self, path_str: str) -> Optional[str]:
         """
