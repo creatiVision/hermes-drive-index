@@ -51,6 +51,19 @@ CLEANABLE_DIR_NAMES = {
     ".trash",
 }
 
+ATOMIC_PROJECT_MARKERS = frozenset(
+    {
+        ".git",
+        "package.json",
+        "pyproject.toml",
+        "composer.json",
+        "wp-config.php",
+        "wp-includes",
+        "Cargo.toml",
+        "go.mod",
+    }
+)
+
 INSTALLER_EXTENSIONS = {".exe", ".msi", ".dmg", ".pkg", ".deb", ".rpm", ".iso", ".appimage"}
 ARCHIVE_EXTENSIONS = {".zip", ".tar", ".gz", ".bz2", ".xz", ".7z", ".rar"}
 MEDIA_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".mp4", ".mov", ".mkv", ".mp3", ".wav", ".flac"}
@@ -73,6 +86,7 @@ class RecursiveSubtreeProfiler(SubtreeProfilerPort):
         path: Path | str,
         max_depth: int = 8,
         include_hidden: bool = False,
+        stop_at_project_roots: bool = False,
     ) -> FolderProfile:
         """Recursively scan path and return a bottom-up aggregated FolderProfile tree."""
         root_path = Path(path).resolve()
@@ -83,7 +97,13 @@ class RecursiveSubtreeProfiler(SubtreeProfilerPort):
                 name=root_path.name or path_str,
                 depth=0,
             )
-        return self._profile_node(path_str, current_depth=0, max_depth=max_depth, include_hidden=include_hidden)
+        return self._profile_node(
+            path_str,
+            current_depth=0,
+            max_depth=max_depth,
+            include_hidden=include_hidden,
+            stop_at_project_roots=stop_at_project_roots,
+        )
 
     def _profile_node(
         self,
@@ -91,6 +111,7 @@ class RecursiveSubtreeProfiler(SubtreeProfilerPort):
         current_depth: int,
         max_depth: int,
         include_hidden: bool,
+        stop_at_project_roots: bool = False,
     ) -> FolderProfile:
         path_str = str(node_path)
         folder_name = os.path.basename(path_str) or path_str
@@ -107,12 +128,16 @@ class RecursiveSubtreeProfiler(SubtreeProfilerPort):
         direct_dormant = 0
         direct_cold = 0
         subfolder_profiles: List[FolderProfile] = []
+        child_dir_paths: List[str] = []
+        is_atomic_project = False
 
         try:
             with os.scandir(path_str) as entries:
                 for entry in entries:
                     try:
                         entry_name = entry.name
+                        if stop_at_project_roots and current_depth >= 1 and entry_name in ATOMIC_PROJECT_MARKERS:
+                            is_atomic_project = True
                         if not include_hidden and entry_name.startswith("."):
                             continue
 
@@ -139,19 +164,26 @@ class RecursiveSubtreeProfiler(SubtreeProfilerPort):
                                 direct_cold += 1
 
                         elif entry.is_dir(follow_symlinks=False):
+                            if entry_name.lower() in CLEANABLE_DIR_NAMES and stop_at_project_roots:
+                                continue
                             if current_depth < max_depth:
-                                child_profile = self._profile_node(
-                                    entry.path,
-                                    current_depth=current_depth + 1,
-                                    max_depth=max_depth,
-                                    include_hidden=include_hidden,
-                                )
-                                subfolder_profiles.append(child_profile)
+                                child_dir_paths.append(entry.path)
                     except (PermissionError, FileNotFoundError, OSError) as exc:
                         logger.debug("Skipping entry in %s due to error: %s", path_str, exc)
                         continue
         except (PermissionError, FileNotFoundError, OSError) as exc:
             logger.debug("Could not scan directory %s: %s", path_str, exc)
+
+        if not is_atomic_project:
+            for cpath in child_dir_paths:
+                child_profile = self._profile_node(
+                    cpath,
+                    current_depth=current_depth + 1,
+                    max_depth=max_depth,
+                    include_hidden=include_hidden,
+                    stop_at_project_roots=stop_at_project_roots,
+                )
+                subfolder_profiles.append(child_profile)
 
         # Bottom-up roll-up from subfolders
         total_files = direct_files + sum(c.total_files_count for c in subfolder_profiles)

@@ -76,6 +76,14 @@ KNOWN_HERMES_MOUNTS: List[Dict[str, Any]] = [
         "description": "Zentrale Arbeitsdaten-Partition",
     },
     {
+        "host_path": "/media/privat-data",
+        "container_path": "/opt/data/privat-data",
+        "rw": True,
+        "label": "Privat-Daten (privat-data)",
+        "category": "Storage Root",
+        "description": "Private Partition (Grunddaten, Dokumente, Bildung, Archiv)",
+    },
+    {
         "host_path": "/media/privat-data/10_PrivatBüro",
         "container_path": "/opt/data/privat-buero",
         "rw": True,

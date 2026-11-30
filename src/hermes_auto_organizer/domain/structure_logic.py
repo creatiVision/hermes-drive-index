@@ -197,9 +197,10 @@ class StructureLogicChecker:
         *,
         ignored_keys: Iterable[str] = (),
         max_recommended_depth: int = 4,
+        max_issues: int = 30,
         path_mapper: Callable[[str], str] | None = None,
     ) -> list[StructureLogicIssue]:
-        """Return all active (non-ignored) KISS logic issues for a profiled tree."""
+        """Return all active (non-ignored) KISS logic issues for a profiled tree (warnings prioritized)."""
         ignored = set(ignored_keys)
         to_host = path_mapper or (lambda p: p)
         raw_issues: list[StructureLogicIssue] = []
@@ -213,7 +214,7 @@ class StructureLogicChecker:
             depth_reported_under=False,
         )
 
-        # Deduplicate by issue_key and drop user-ignored issues
+        # Deduplicate by issue_key, drop user-ignored issues, prioritize warnings over info
         seen: set[str] = set()
         result: list[StructureLogicIssue] = []
         for issue in raw_issues:
@@ -221,7 +222,10 @@ class StructureLogicChecker:
                 continue
             seen.add(issue.issue_key)
             result.append(issue)
-        return result
+
+        severity_order = {"warning": 0, "info": 1}
+        result.sort(key=lambda i: (severity_order.get(i.severity, 9), i.issue_type.value))
+        return result[:max_issues] if max_issues > 0 else result
 
     @classmethod
     def _walk(

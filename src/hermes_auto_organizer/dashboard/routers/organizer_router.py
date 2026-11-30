@@ -8,6 +8,7 @@ See LICENSE in the repository root for license information.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException
@@ -68,7 +69,7 @@ class WorkflowModeRequest(BaseModel):
 async def evaluate_folder_endpoint(req: EvaluateFolderRequest) -> Dict[str, Any]:
     """Profile directory tree, run KISS Pre-Sort Logic Check, and return transparent ChangeManifest."""
     svc = get_organizer_session_service()
-    res = svc.evaluate_folder(req.host_path, apply_logic_fixes=req.apply_logic_fixes)
+    res = await asyncio.to_thread(svc.evaluate_folder, req.host_path, apply_logic_fixes=req.apply_logic_fixes)
     if not res.get("ok"):
         raise HTTPException(status_code=400, detail=res.get("error", "Evaluierung fehlgeschlagen"))
     return res
@@ -78,7 +79,8 @@ async def evaluate_folder_endpoint(req: EvaluateFolderRequest) -> Dict[str, Any]
 async def execute_manifest_endpoint(req: ExecuteManifestRequest) -> Dict[str, Any]:
     """Execute ONLY selected actions via AtomicExecutionRunner and run Post-Run Re-Evaluation."""
     svc = get_organizer_session_service()
-    res = svc.execute_manifest(
+    res = await asyncio.to_thread(
+        svc.execute_manifest,
         req.manifest_id,
         req.selected_action_ids,
         custom_targets=req.custom_targets,
@@ -92,7 +94,7 @@ async def execute_manifest_endpoint(req: ExecuteManifestRequest) -> Dict[str, An
 async def rollback_batch_endpoint(req: RollbackBatchRequest) -> Dict[str, Any]:
     """Perform SHA-256 verified LIFO rollback of a batch and downgrade workflow mode to MANUAL_REVIEW."""
     svc = get_organizer_session_service()
-    res = svc.rollback_batch(req.batch_id)
+    res = await asyncio.to_thread(svc.rollback_batch, req.batch_id)
     if not res.get("ok") and "error" in res:
         raise HTTPException(status_code=404, detail=res["error"])
     return res

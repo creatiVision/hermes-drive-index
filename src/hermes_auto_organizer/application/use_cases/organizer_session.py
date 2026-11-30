@@ -26,6 +26,7 @@ from pathlib import Path
 import re
 import shutil
 import sqlite3
+import time
 from typing import Any, Sequence
 from uuid import UUID, uuid4
 
@@ -120,30 +121,31 @@ def _default_organizer_db() -> Path:
     return base / "auto_organizer_state.db"
 
 
-def _read_light_text_excerpt(path: Path, max_bytes: int = 4096) -> str:
-    """Fast, safe content preview so classification checks actual contents rather than guessing."""
+def _read_light_text_excerpt(path: Path, max_bytes: int = 2048, max_pdf_bytes: int = 2 * 1024 * 1024) -> str:
+    """Fast, bounded content preview so classification checks contents without stalling interactive scans."""
     ext = path.suffix.lower()
     try:
         if ext in _TEXT_READ_EXTS:
             with path.open("rb") as fh:
                 return fh.read(max_bytes).decode("utf-8", errors="ignore")
         if ext == ".pdf":
+            if path.stat().st_size > max_pdf_bytes:
+                return ""
+            logging.getLogger("pypdf").setLevel(logging.ERROR)
             from pypdf import PdfReader
 
-            reader = PdfReader(str(path))
-            chunks: list[str] = []
-            for page in reader.pages[:2]:
-                txt = page.extract_text() or ""
-                if txt:
-                    chunks.append(txt)
-                if sum(len(c) for c in chunks) >= max_bytes:
-                    break
-            return " ".join(chunks)[:max_bytes]
+            reader = PdfReader(str(path), strict=False)
+            if not reader.pages:
+                return ""
+            txt = reader.pages[0].extract_text() or ""
+            return txt[:max_bytes]
         if ext == ".docx":
+            if path.stat().st_size > max_pdf_bytes:
+                return ""
             from docx import Document
 
             doc = Document(str(path))
-            chunks = [p.text for p in doc.paragraphs[:25] if p.text]
+            chunks = [p.text for p in doc.paragraphs[:15] if p.text]
             return " ".join(chunks)[:max_bytes]
     except Exception:
         return ""
@@ -426,7 +428,12 @@ class OrganizerSessionService:
             }
 
         trust = self.get_trust_record(canonical_host)
-        profile = self._profiler.profile_directory(active_path, max_depth=6, include_hidden=False)
+        profile = self._profiler.profile_directory(
+            active_path,
+            max_depth=5,
+            include_hidden=False,
+            stop_at_project_roots=True,
+        )
         logic_issues = StructureLogicChecker.analyze(
             profile,
             ignored_keys=trust.ignored_logic_keys,
@@ -464,20 +471,20 @@ class OrganizerSessionService:
         )
 
         planned_targets_in_batch: set[str] = set()
+        content_deadline = time.monotonic() + 1.5  # Strict interactive budget so 200+ PDFs never stall UI
         for src_path in loose_files:
             src_host = self._to_host_path(str(src_path))
             if src_host in pinned_set:
                 continue
 
             size_bytes = src_path.stat().st_size
-            file_badges = list(self._sync_mirror.get_sync_badges_for_path(src_host))
-            if not file_badges and root_sync_badges:
-                file_badges = list(root_sync_badges)
+            file_badges = list(root_sync_badges)
 
             if tree_mode == "EXISTING_TREE_INBOX":
                 target_dir_active, confidence, reason = self._match_file_to_existing_tree(
                     src_path=src_path,
                     candidate_folders=all_subdirs,
+                    allow_content_read=time.monotonic() < content_deadline,
                 )
             else:
                 target_dir_active, confidence, reason = self._match_file_in_flat_dumpzone(
@@ -653,72 +660,83 @@ class OrganizerSessionService:
         *,
         src_path: Path,
         candidate_folders: Sequence[FolderProfile],
+        allow_content_read: bool = True,
     ) -> tuple[Path | None, float, str]:
-        """Match a loose top-folder file against existing subfolders using filename + real content."""
+        """Two-stage match: fast filename/metadata pass first, bounded content preview only if ambiguous."""
         stem_tokens = set(_normalize_tokens(src_path.stem)) - _STOP_TOKENS
-        excerpt = _read_light_text_excerpt(src_path)
-        excerpt_tokens = set(_normalize_tokens(excerpt[:1500])) - _STOP_TOKENS if excerpt else set()
-        file_tokens = stem_tokens | excerpt_tokens
-
         years_in_name = set(_RE_YEAR.findall(src_path.stem))
-        years_in_text = set(_RE_YEAR.findall(excerpt[:1500])) if excerpt else set()
-        file_years = years_in_name or years_in_text
         file_ext = src_path.suffix.lower()
 
-        best_folder: FolderProfile | None = None
-        best_score = 0.0
-        best_reasons: list[str] = []
+        def _score_against_candidates(
+            file_tokens: set[str], file_years: set[str]
+        ) -> tuple[FolderProfile | None, float, list[str]]:
+            best_f: FolderProfile | None = None
+            best_s = 0.0
+            best_r: list[str] = []
 
-        for folder in candidate_folders:
-            # Build path tokens from folder name + immediate parent so e.g. "2026/Eingangsrechnungen" matches both
-            rel_parts = Path(folder.path).parts[-2:]
-            folder_tokens: set[str] = set()
-            for part in rel_parts:
-                folder_tokens.update(set(_normalize_tokens(part)) - _STOP_TOKENS)
+            for folder in candidate_folders:
+                rel_parts = Path(folder.path).parts[-2:]
+                folder_tokens: set[str] = set()
+                for part in rel_parts:
+                    folder_tokens.update(set(_normalize_tokens(part)) - _STOP_TOKENS)
 
-            folder_years = set(_RE_YEAR.findall(" ".join(rel_parts)))
-            matched_tokens = sorted(file_tokens & folder_tokens)
-            matched_non_year = [t for t in matched_tokens if not _RE_YEAR.match(t)]
+                folder_years = set(_RE_YEAR.findall(" ".join(rel_parts)))
+                matched_tokens = sorted(file_tokens & folder_tokens)
+                matched_non_year = [t for t in matched_tokens if not _RE_YEAR.match(t)]
 
-            if not matched_non_year:
-                continue
+                if not matched_non_year:
+                    continue
 
-            score = 0.62
-            reasons: list[str] = []
+                score = 0.62
+                reasons: list[str] = []
 
-            # Strong match on folder's own name tokens (not just parent)
-            own_tokens = set(_normalize_tokens(folder.name)) - _STOP_TOKENS
-            if file_tokens & own_tokens:
-                score += 0.16
-                reasons.append(f"passt zum Ordner '{folder.name}'")
-            else:
-                reasons.append(f"passt zum Teilbaum '{'/'.join(rel_parts)}'")
+                own_tokens = set(_normalize_tokens(folder.name)) - _STOP_TOKENS
+                if file_tokens & own_tokens:
+                    score += 0.16
+                    reasons.append(f"passt zum Ordner '{folder.name}'")
+                else:
+                    reasons.append(f"passt zum Teilbaum '{'/'.join(rel_parts)}'")
 
-            if len(matched_non_year) >= 2:
-                score += 0.08
+                if len(matched_non_year) >= 2:
+                    score += 0.08
 
-            # Year alignment bonus / mismatch penalty
-            if folder_years:
-                if file_years & folder_years:
-                    score += 0.12
-                    reasons.append(f"Jahr {sorted(file_years & folder_years)[0]} stimmt überein")
-                elif file_years:
-                    score -= 0.25
+                if folder_years:
+                    if file_years & folder_years:
+                        score += 0.12
+                        reasons.append(f"Jahr {sorted(file_years & folder_years)[0]} stimmt überein")
+                    elif file_years:
+                        score -= 0.25
 
-            # Extension affinity bonus if folder already holds same file extension
-            if file_ext and folder.extension_counts.get(file_ext, 0) > 0:
-                score += 0.07
-                reasons.append(f"Dateityp {file_ext} dort bereits vorhanden")
+                if file_ext and folder.extension_counts.get(file_ext, 0) > 0:
+                    score += 0.07
+                    reasons.append(f"Dateityp {file_ext} dort bereits vorhanden")
 
-            # Prefer leaf/specific subfolder when scores tie
-            if not folder.subfolders:
-                score += 0.03
+                if not folder.subfolders:
+                    score += 0.03
 
-            score = min(0.98, max(0.0, score))
-            if score > best_score:
-                best_score = score
-                best_folder = folder
-                best_reasons = reasons
+                score = min(0.98, max(0.0, score))
+                if score > best_s:
+                    best_s = score
+                    best_f = folder
+                    best_r = reasons
+
+            return best_f, best_s, best_r
+
+        # Stage 1: Instant filename + extension + year matching
+        best_folder, best_score, best_reasons = _score_against_candidates(stem_tokens, years_in_name)
+        used_excerpt = False
+
+        # Stage 2: Only read light file content if Stage 1 was uncertain and within time budget
+        if best_score < 0.78 and allow_content_read:
+            excerpt = _read_light_text_excerpt(src_path)
+            if excerpt:
+                used_excerpt = True
+                excerpt_tokens = set(_normalize_tokens(excerpt[:1500])) - _STOP_TOKENS
+                file_tokens = stem_tokens | excerpt_tokens
+                file_years = years_in_name or set(_RE_YEAR.findall(excerpt[:1500]))
+                cand_f, cand_s, cand_r = _score_against_candidates(file_tokens, file_years)
+                if cand_s > best_score:
+                    best_folder, best_score, best_reasons = cand_f, cand_s, cand_r
 
         if best_folder is None or best_score < 0.60:
             return (
@@ -727,7 +745,7 @@ class OrganizerSessionService:
                 "Kein eindeutiger Zielordner im bestehenden Baum erkannt — bleibt sicher im Top-Ordner liegen.",
             )
 
-        source_hint = "Dateiname & Inhalt" if excerpt else "Dateiname"
+        source_hint = "Dateiname & Inhalt" if used_excerpt else "Dateiname"
         reason_de = f"{source_hint}: " + ", ".join(best_reasons)
         return Path(best_folder.path), best_score, reason_de
 
