@@ -1,0 +1,12 @@
+{
+  "name": "hermes-auto-organizer-dashboard",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Modular KISS Dashboard UI for Hermes Auto-Organizer & Sync/Mirror",
+  "scripts": {
+    "build": "esbuild src/index.jsx --bundle --format=iife --target=es2020 --charset=utf8 --loader:.js=jsx --jsx=transform --jsx-factory=h --jsx-fragment=Fragment --outfile=../dist/index.js"
+  },
+  "devDependencies": {
+    "esbuild": "^0.24.0"
+  }
+}

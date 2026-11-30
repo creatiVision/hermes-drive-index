@@ -122,32 +122,45 @@ Modern workflows scatter critical documents across local partitions (NVMe, SSDs,
 
 ---
 
-## Architecture (Hexagonal / Ports & Adapters)
+## Architecture (KISS · Hexagonal / Ports & Adapters)
+
+> **Detailed Architecture Documentation:** See **[docs/architecture.md](docs/architecture.md)** for the full architectural blueprint, all 12 Global System Rules, Mermaid sequence/component diagrams, API router contracts, and frontend build documentation.
+
+The application is cleanly separated into **two independent program areas** (plus a compact System/Mounts view) with zero cross-gating:
+
+1. **🗂️ Program Area 1 — File Organization (`OrganizerSessionService`, `/organizer/*`)**:
+   - **Tree-First Profiling**: Reads existing subdirectories via `RecursiveSubtreeProfiler`; organized subfolders stay untouched while loose top-folder files act as an inbox routed into matching existing folders.
+   - **Per-Drive Live Concept Summary (`DriveConceptSummary`)**: Generates a plain-German summary of the detected folder philosophy for user review before sorting.
+   - **Mandatory Pre-Sort KISS Logic Check (`StructureLogicChecker`)**: Flags redundant sibling folders, empty "Russian doll" chains, excessive nesting (> 4 levels), mixed sort axes (years + topics + file types), and empty/1-file micro-folders before moving any file.
+   - **Full-Host-Path Expandable Plan (`ChangeManifest`)**: Every group expands down to individual files with unabbreviated host paths, per-file Include/Exclude checkboxes, top-folder pinning, and sync/collision badges.
+   - **1-Switch Control (`Manual Review` ↔ `Auto-Sort`)**: `Auto-Sort` is locked until ≥ 1 real run is manually accepted and automatically downgrades back to `Manual Review` on any error, rollback, or tree drift (`run_evaluator.py`).
+   - **Atomic Execution & LIFO Rollback**: All moves execute via `AtomicExecutionRunner` with pre/post SHA-256 verification and `send2trash` safety.
+
+2. **☁️ Program Area 2 — Sync & Mirror (`SyncMirrorService`, `/mirror/*`)**:
+   - **Google Drive Mirror (Active)**: 3-way integrity verification (`Local ↔ Sync Snapshot ↔ Google Drive`), duplicate-free in-place `files().update()`, per-file conflict resolution, and strict Deletion-Guard.
+   - **Syncthing LAN-Mesh (Read-Only Monitor)**: Reads local Syncthing configuration and warns whenever a folder overlaps with an active Google Drive mirror; provides `SyncGuard` badges to the File Organizer.
 
 ```text
 src/
 ├── hermes_auto_organizer/
-│   ├── domain/               # Pure business entities & policies (zero framework/I/O imports)
-│   │   ├── models.py         # StorageRoot, FileNode, Rule, MoveIntent, RollbackRecord
-│   │   └── policies.py       # Collision, Safety, Validation policies
-│   ├── application/          # Use cases & orchestration
-│   │   ├── ports/            # Inbound & Outbound interfaces (abstract protocols)
-│   │   │   ├── storage.py    # StorageBackendPort (Local & GDrive)
-│   │   │   ├── repository.py # Metadata & Vector Repository Ports
-│   │   │   ├── extractors.py # ContentExtractorPort
-│   │   │   └── visualizer.py # VaultVisualizerPort
-│   │   └── use_cases/        # Ingest, Cluster, CompileRules, DryRun, Execute, Rollback
-│   ├── infrastructure/       # Outbound adapters (concrete implementations)
-│   │   ├── db/               # PostgreSQL + asyncpg pool, migrations, queries
-│   │   ├── storage/          # LocalFSAdapter (Trash-Safe, EXDEV-safe), GDriveV3Adapter
-│   │   ├── parsers/          # CAD, PDF, Audio, Video parsers
-│   │   └── obsidian/         # Safe Markdown writer & checklist renderer
-│   ├── adapters/             # Inbound driving adapters
-│   │   ├── cli.py            # Command-line interface
-│   │   └── hermes_tools.py   # Hermes Agent RPC tool definitions
-│   ├── config.py             # App configuration & environment validation
-│   └── __init__.py           # Package root & version
-└── hermes_drive_index/       # Retained core drive index & FTS5 search engine
+│   ├── domain/                         # Pure business entities & policies (zero I/O, zero framework imports)
+│   │   ├── models.py                   # StorageRoot, FileNode, Rule, MoveIntent, ExecutionRecord
+│   │   ├── policies.py                 # BoundaryPolicy, CollisionPolicy, DiskCleaningPolicy
+│   │   ├── structure_logic.py          # Pre-Sort KISS Logic Checker (5 anti-KISS detectors)
+│   │   ├── change_manifest.py          # ChangeManifest, PlannedFileAction, DriveConceptSummary
+│   │   └── run_evaluator.py            # First-Run Acceptance Gate & Post-Run Re-Evaluation
+│   ├── application/use_cases/
+│   │   ├── organizer_session.py        # Unified Tree-First evaluation, atomic execution & LIFO rollback
+│   │   ├── sync_mirror_service.py      # Standalone 3-way GDrive Mirror + Syncthing overlap monitor
+│   │   └── ...                         # Subtree profiler, disk analyzer, LAN mesh, SSH inspection
+│   ├── infrastructure/                 # Concrete adapters (AtomicExecutionRunner, DB, Docker mounts, parsers)
+│   ├── adapters/                       # Inbound CLI (`hermes-organizer`) & Hermes Agent RPC tools
+│   └── dashboard/
+│       ├── plugin_api.py               # FastAPI aggregator mounting modular routers
+│       ├── routers/                    # organizer_router.py, mirror_router.py, system_router.py
+│       ├── frontend/src/               # Modular JSX UI (esbuild -> ../dist/index.js)
+│       └── dist/                       # Prebuilt IIFE plugin bundle (index.js, style.css)
+└── hermes_drive_index/                 # Retained core SQLite FTS5 search & 3-way selective sync engine
 ```
 
 ---

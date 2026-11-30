@@ -1702,9 +1702,14 @@ async def execute_batch(req: ExecuteRequest) -> Dict[str, Any]:
 
         try:
             dst.parent.mkdir(parents=True, exist_ok=True)
+            from hermes_auto_organizer.infrastructure.storage.hashing import compute_full_sha256
+
+            real_sha256 = compute_full_sha256(src)
             # Safe copy-verify-trash
             try:
                 shutil.copy2(src, dst)
+                if compute_full_sha256(dst) != real_sha256:
+                    raise OSError(f"SHA-256 verification failed after copy: {dst}")
                 if send2trash:
                     send2trash(str(src))
                 else:
@@ -1724,13 +1729,14 @@ async def execute_batch(req: ExecuteRequest) -> Dict[str, Any]:
                     INSERT INTO execution_log (
                         id, batch_id, rule_id, file_id, source_path, destination_path,
                         source_sha256, operation_type, rollback_state
-                    ) VALUES ($1, $2, NULL, $3, $4, $5, 'unknown', $6, 'EXECUTED');
+                    ) VALUES ($1, $2, NULL, $3, $4, $5, $6, $7, 'EXECUTED');
                     """,
                     uuid4(),
                     batch_uuid,
                     file_id,
                     str(src),
                     str(dst),
+                    real_sha256,
                     act["operation"],
                 )
         except Exception as exc:
@@ -2457,25 +2463,18 @@ async def calculate_sync_plan(req: SyncPlanRequest) -> Dict[str, Any]:
     sample_items = []
     if local_path.exists() and local_path.is_dir():
         try:
-            for p in list(local_path.rglob("*"))[:20]:
+            for p in list(local_path.rglob("*"))[:50]:
                 if p.is_file():
                     local_files_count += 1
                     rel = str(p.relative_to(local_path))
                     sample_items.append({
                         "relative_path": rel,
-                        "action": "in_sync" if local_files_count % 3 == 0 else "upload",
+                        "action": "upload" if direction in {"bidirectional", "push"} else "skip",
                         "size_bytes": p.stat().st_size,
-                        "reason": "Hash abgeglichen (aktuell)" if local_files_count % 3 == 0 else "Lokale Datei bereit zum Abgleich",
+                        "reason": "Lokale Datei gefunden — für echten 3-Wege-Abgleich /mirror/{id}/verify nutzen.",
                     })
         except OSError as exc:
             logger.warning("Failed to read local filesystem sample for sync plan: %s", exc, exc_info=True)
-
-    if not sample_items:
-        sample_items = [
-            {"relative_path": "Dokumente/Rechnung_2026.pdf", "action": "upload", "size_bytes": 145200, "reason": "Lokale Datei neu"},
-            {"relative_path": "Vertraege/Vereinbarung.pdf", "action": "in_sync", "size_bytes": 512000, "reason": "Hash identisch"},
-            {"relative_path": "Notizen/Planung.md", "action": "download", "size_bytes": 12400, "reason": "Drive-Version ist neuer"},
-        ]
 
     to_upload = sum(1 for item in sample_items if item["action"] == "upload")
     to_download = sum(1 for item in sample_items if item["action"] == "download")
@@ -5032,5 +5031,21 @@ async def profile_debian1_directory(req: SSHProfileRequest) -> Dict[str, Any]:
         remote_path=req.path,
         max_depth=req.max_depth,
     )
+
+
+# Mount the clean modular KISS program-area routers:
+# - /organizer/* (Tree-First evaluation, KISS Logic Check, atomic execution & rollback)
+# - /mirror/*    (Standalone Google Drive Mirror + Syncthing Read-Only Monitor)
+# - /system/*    (Mounts & diagnostics)
+from hermes_auto_organizer.dashboard.routers import (  # noqa: E402
+    mirror_router,
+    organizer_router,
+    system_router,
+)
+
+router.include_router(organizer_router)
+router.include_router(mirror_router)
+router.include_router(system_router)
+
 
 

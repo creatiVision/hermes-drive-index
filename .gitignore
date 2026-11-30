@@ -33,6 +33,7 @@ __pycache__/
 !src/hermes_auto_organizer/dashboard/dist/
 .pytest_cache/
 .ruff_cache/
+node_modules/
 
 # Local editor/OS
 .DS_Store

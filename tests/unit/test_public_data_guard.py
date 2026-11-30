@@ -13,7 +13,7 @@ import re
 
 TEXT_EXTS = {".py", ".toml", ".md", ".yaml", ".yml", ".txt", ".example"}
 BINARY_SUFFIXES = {".db", ".sqlite", ".sqlite3"}
-SKIP_DIRS = {".git", ".local-test", ".pytest_cache", "__pycache__", ".venv", "venv"}
+SKIP_DIRS = {".git", ".local-test", ".pytest_cache", "__pycache__", ".venv", "venv", "node_modules"}
 SECRET_FILENAME_RE = re.compile(r"(client_secret|credentials|token).*\.json$", re.IGNORECASE)
 SECRET_ASSIGNMENT_RE = re.compile(r"(?i)(api[_-]?key|token|secret|password)\s*=\s*['\"][^'\"]{12,}['\"]")
 GENERIC_FORBIDDEN_PATTERNS = [

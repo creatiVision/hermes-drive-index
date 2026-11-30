@@ -1,5 +1,93 @@
 # Architecture
 
+This repository houses two cooperating Python packages plus a modular web dashboard plugin:
+
+1. **`hermes_auto_organizer`** — KISS Tree-First File Organizer, Pre-Sort Structure Logic Checker, Atomic SHA-256 Execution & LIFO Rollback, and Standalone **Sync & Mirror** workspace (Google Drive 3-way mirror + Syncthing LAN overlap monitor).
+2. **`hermes_drive_index`** — Retained core SQLite FTS5 Google Drive & local full-text search index and 3-way selective sync engine.
+
+---
+
+## Part 1 — Hermes Auto-Organizer & Sync/Mirror (KISS Architecture)
+
+### 1.1 System Topology (Two Independent Program Areas)
+
+```mermaid
+flowchart LR
+    subgraph UI["Modular KISS Dashboard (dashboard/frontend/src -> esbuild -> dist/index.js)"]
+        T1["Tab 1: Dateiorganisation\n(1-Page Flow: Concept -> Logic Check -> Expandable Plan -> Rollback)"]
+        T2["Tab 2: Sync & Mirror\n(GDrive 3-Way Active + Syncthing Read-Only Monitor)"]
+        T3["Tab 3: System\n(Mounts & Path Validator)"]
+    end
+
+    subgraph API["FastAPI Plugin Routers (dashboard/routers/)"]
+        R1["organizer_router.py\n(/organizer/*)"]
+        R2["mirror_router.py\n(/mirror/*)"]
+        R3["system_router.py\n(/system/*)"]
+    end
+
+    subgraph APP["Application Use-Cases"]
+        S1["OrganizerSessionService"]
+        S2["SyncMirrorService + SyncGuard"]
+    end
+
+    subgraph DOMAIN["Pure Domain (zero I/O)"]
+        D1["StructureLogicChecker"]
+        D2["ChangeManifest + DriveConceptSummary"]
+        D3["RunEvaluator (First-Run Gate + Post-Run Check)"]
+    end
+
+    subgraph INFRA["Safe Infrastructure"]
+        I1["RecursiveSubtreeProfiler"]
+        I2["AtomicExecutionRunner\n(Pre/Post SHA-256, EXDEV, send2trash, LIFO Rollback)"]
+        I3["hermes_drive_index.core.sync\n(3-Way Diff, In-Place Update, Deletion-Guard)"]
+        I4["LanMeshScanner\n(Syncthing config.xml Read-Only)"]
+    end
+
+    T1 --> R1 --> S1
+    T2 --> R2 --> S2
+    T3 --> R3
+    S1 --> D1 & D2 & D3 & I1 & I2
+    S1 -. "SyncGuard Badges" .-> S2
+    S2 --> I3 & I4
+```
+
+### 1.2 Global System Rules (Invariants)
+
+1. **Zero Permanent Deletion**: Local cleanups use `send2trash` (fallback `.hermes_trash`); Google Drive uses `trashed=True` behind a strict **Deletion-Guard**.
+2. **Atomic SHA-256 Execution & LIFO Rollback**: Every file move executes through `AtomicExecutionRunner` (pre/post SHA-256 verification, `CollisionPolicy` non-overwriting renames, SQLite + optional PostgreSQL rollback journal).
+3. **Exclusively Full Host-System Paths**: User-facing API responses, Markdown exports, and UI views display complete host paths via `DockerMountService.translate_to_host_path()` without ellipsis truncation and without leaking internal container `/opt/data/...` paths.
+4. **Zero Mocks in Production**: No synthetic demo items or modulo-simulated sync states; disconnected services report their real state honestly.
+5. **Content Over Filename**: Files are inspected with lightweight content extractors before classification; ambiguous files (< 60% confidence) remain untouched in the `UNCLEAR` bucket (`selected_by_default = False`).
+6. **Tree-First (No One-Size-Fits-All)**: Existing logical subdirectories are preserved; loose files in the top folder act as an inbox routed into matching existing subfolders.
+7. **Human-Readable Live Concept Summary (`DriveConceptSummary`)**: Every evaluation generates a clear summary of how the drive is organized and which rules apply, allowing direct user validation.
+8. **Mandatory Pre-Sort KISS Logic Check (`StructureLogicChecker`)**: Every evaluation checks for redundant sibling folders, single-child "Russian doll" chains, depth > 4, mixed sort axes on one level, and empty/1-file micro-folders before files are moved.
+9. **Per-File Control & Top-Folder Pinning**: Plans expand down to individual files with Include/Exclude checkboxes and 1-click permanent top-folder pinning (`pinned_host_paths`).
+10. **Mandatory First-Run Acceptance Gate**: `AUTO_SORT` is technically locked until at least one real run has been manually reviewed and accepted (`accepted_runs_count >= 1`).
+11. **Automatic Post-Run Re-Evaluation**: After every execution or rollback, `evaluate_post_run()` checks errors, rollbacks, unclear ratio, and subfolder drift; any anomaly automatically downgrades the workflow back to `MANUAL_REVIEW`.
+12. **Decoupled Sync & Mirror Area**: Google Drive 3-way sync and Syncthing LAN monitoring are completely independent of file-organizer gating, with overlap warnings when a folder participates in both.
+
+### 1.3 Modular Frontend Build Pipeline
+
+The dashboard UI lives as clean, modular JSX under `src/hermes_auto_organizer/dashboard/frontend/src/` and compiles via `esbuild` into a single zero-dependency IIFE bundle (`src/hermes_auto_organizer/dashboard/dist/index.js`) compatible with `window.__HERMES_PLUGIN_SDK__`:
+
+```bash
+cd src/hermes_auto_organizer/dashboard/frontend
+npm install
+npm run build   # -> ../dist/index.js (~74 KB, UTF-8)
+```
+
+Key frontend modules:
+- `src/sdk.js` — Plugin SDK bridge, `apiCall()`, accessible `CopyPathButton` (`aria-live="polite"`).
+- `src/components/DriveConceptCard.jsx` — Human-readable per-drive live sorting concept & pin manager.
+- `src/components/LogicCheckBanner.jsx` — Pre-Sort KISS logic warnings with 1-click fix inclusion or ignore.
+- `src/components/ExpandablePlanTree.jsx` — Expandable group→file diff tree with full host paths, diff highlights, and per-file checkboxes.
+- `src/components/RunEvaluationBar.jsx` — Post-Run verdict, batch history, and 1-click LIFO rollback.
+- `src/views/OrganizerView.jsx`, `SyncMirrorView.jsx`, `SystemView.jsx` — The three decoupled top-level program areas.
+
+---
+
+## Part 2 — Retained Core (`hermes_drive_index`)
+
 `hermes-drive-index` is a small Python package with a thin, isolated Hermes
 plugin adapter. The layering is locked down so later work (notably OCR) can slot
 in without touching the public API, the adapter, or the on-disk index schema.

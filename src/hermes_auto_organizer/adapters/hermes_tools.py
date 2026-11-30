@@ -1,6 +1,6 @@
 """
 Hermes Agent plugin adapter and tool definitions.
-Exposes strictly typed RPC tools for autonomous file organization.
+Exposes strictly typed RPC tools wired directly to OrganizerSessionService and SyncMirrorService.
 
 Copyright (c) 2026 creatiVision
 Licensed under the Apache License, Version 2.0 (the "License").
@@ -11,102 +11,111 @@ from __future__ import annotations
 
 import json
 from typing import Any
-from uuid import UUID, uuid4
 
-from hermes_auto_organizer.config import load_config
-from hermes_auto_organizer.domain.models import OrganizationRule, RuleState
+from hermes_auto_organizer.application.use_cases.organizer_session import OrganizerSessionService
+from hermes_auto_organizer.application.use_cases.sync_mirror_service import SyncMirrorService
+
+
+def _get_services() -> tuple[OrganizerSessionService, SyncMirrorService]:
+    mirror = SyncMirrorService()
+    organizer = OrganizerSessionService(sync_mirror_service=mirror)
+    return organizer, mirror
 
 
 def register_tools(registry: Any) -> None:
-    """Register all auto-organizer tools with Hermes Agent plugin registry."""
+    """Register all KISS auto-organizer and sync-mirror tools with Hermes Agent."""
 
     @registry.tool(
-        name="auto_organizer_get_anomalies",
-        description="Retrieve unorganized files, dump-zone clutter, or exact duplicates.",
+        name="auto_organizer_evaluate_folder",
+        description=(
+            "Profile an existing folder tree, run the mandatory KISS Pre-Sort Logic Check "
+            "(redundant siblings, Russian-doll chains, depth > 4, mixed axes, empty folders), "
+            "and build a transparent ChangeManifest with full host paths."
+        ),
         parameters={
             "type": "object",
             "properties": {
-                "root_name": {"type": "string", "description": "Storage root name to inspect"},
-                "limit": {"type": "integer", "description": "Maximum number of items", "default": 50},
+                "host_path": {"type": "string", "description": "Full host directory path to evaluate"},
+                "apply_logic_fixes": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional KISS logic issue keys to include as cleanup fixes",
+                    "default": [],
+                },
             },
+            "required": ["host_path"],
         },
     )
-    async def get_anomalies(root_name: str | None = None, limit: int = 50) -> str:
-        # Returns structured JSON anomaly report
-        return json.dumps({
-            "status": "success",
-            "root_name": root_name,
-            "anomalies_count": 0,
-            "anomalies": [],
-        })
+    async def evaluate_folder(host_path: str, apply_logic_fixes: list[str] | None = None) -> str:
+        organizer, _ = _get_services()
+        res = organizer.evaluate_folder(host_path, apply_logic_fixes=apply_logic_fixes)
+        return json.dumps(res, ensure_ascii=False)
 
     @registry.tool(
-        name="auto_organizer_propose_rule",
-        description="Stage a synthesized reorganization rule for review and approval.",
+        name="auto_organizer_execute_manifest",
+        description=(
+            "Execute ONLY explicitly approved action_ids from a previously evaluated ChangeManifest "
+            "using AtomicExecutionRunner (SHA-256 verified, LIFO rollback, post-run evaluation)."
+        ),
         parameters={
             "type": "object",
             "properties": {
-                "rule_name": {"type": "string", "description": "Human-readable rule title"},
-                "source_pattern": {"type": "string", "description": "Glob or regex pattern"},
-                "target_path_template": {"type": "string", "description": "Destination template"},
-                "condition_json": {"type": "object", "description": "Match conditions", "default": {}},
+                "manifest_id": {"type": "string", "description": "Manifest ID returned by evaluate_folder"},
+                "selected_action_ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Explicitly approved action IDs to execute",
+                },
             },
-            "required": ["rule_name", "source_pattern", "target_path_template"],
+            "required": ["manifest_id", "selected_action_ids"],
         },
     )
-    async def propose_rule(
-        rule_name: str,
-        source_pattern: str,
-        target_path_template: str,
-        condition_json: dict[str, Any] | None = None,
-    ) -> str:
-        rule_id = str(uuid4())
-        return json.dumps({
-            "status": "staged",
-            "rule_id": rule_id,
-            "rule_name": rule_name,
-            "state": RuleState.DRAFT.value,
-            "message": f"Rule '{rule_name}' staged in DRAFT. Run dry-run to preview matches.",
-        })
+    async def execute_manifest(manifest_id: str, selected_action_ids: list[str]) -> str:
+        organizer, _ = _get_services()
+        res = organizer.execute_manifest(manifest_id, selected_action_ids)
+        return json.dumps(res, ensure_ascii=False)
 
     @registry.tool(
-        name="auto_organizer_dry_run",
-        description="Simulate rule execution, check collisions, and export manifest to Obsidian.",
+        name="auto_organizer_rollback_batch",
+        description="Revert an executed batch in LIFO order with SHA-256 verification.",
         parameters={
             "type": "object",
             "properties": {
-                "rule_id": {"type": "string", "description": "UUID of the rule to simulate"},
+                "batch_id": {"type": "string", "description": "Batch UUID to roll back"},
             },
-            "required": ["rule_id"],
+            "required": ["batch_id"],
         },
     )
-    async def dry_run(rule_id: str) -> str:
-        return json.dumps({
-            "status": "dry_run_complete",
-            "rule_id": rule_id,
-            "matches_count": 0,
-            "manifest_file": "Obsidian/Auto-Organizer/📋 Pending Moves.md",
-            "message": "Dry run complete. No files were modified on disk.",
-        })
+    async def rollback_batch(batch_id: str) -> str:
+        organizer, _ = _get_services()
+        res = organizer.rollback_batch(batch_id)
+        return json.dumps(res, ensure_ascii=False)
 
     @registry.tool(
-        name="auto_organizer_approve_rule",
-        description="Mark a staged rule as USER_APPROVED.",
+        name="auto_organizer_verify_mirror",
+        description="Run a 3-way Google Drive Mirror integrity check (or list all mirror mappings & Syncthing overlaps).",
         parameters={
             "type": "object",
             "properties": {
-                "rule_id": {"type": "string", "description": "UUID of the rule to approve"},
+                "mapping_id": {
+                    "type": "string",
+                    "description": "Optional mirror mapping ID or name; omit to list all mappings & Syncthing status",
+                },
             },
-            "required": ["rule_id"],
         },
     )
-    async def approve_rule(rule_id: str) -> str:
-        return json.dumps({
-            "status": "approved",
-            "rule_id": rule_id,
-            "state": RuleState.USER_APPROVED.value,
-            "message": f"Rule {rule_id} approved. Ready for batch execution.",
-        })
+    async def verify_mirror(mapping_id: str | None = None) -> str:
+        _, mirror = _get_services()
+        if mapping_id:
+            return json.dumps(mirror.verify_and_plan(mapping_id), ensure_ascii=False)
+        return json.dumps(
+            {
+                "ok": True,
+                "mappings": mirror.list_mappings(),
+                "syncthing": mirror.get_syncthing_overview(),
+            },
+            ensure_ascii=False,
+        )
 
 
 def register(ctx: Any) -> None:

@@ -862,16 +862,26 @@ def test_execute_batch_rejects_critical_system_paths(tmp_path: Path):
 
 
 def test_dashboard_bundle_view_switcher_keyboard_navigation():
-    """Verify that the MultiComputerTreeWindow view switcher supports arrow-key roving tabindex navigation."""
+    """Verify that the top-level KISS program-area switcher supports arrow-key roving tabindex navigation."""
     bundle_path = Path(__file__).resolve().parents[3] / "src" / "hermes_auto_organizer" / "dashboard" / "dist" / "index.js"
     assert bundle_path.exists(), "dashboard frontend bundle dist/index.js must exist"
 
     content = bundle_path.read_text(encoding="utf-8")
     assert 'role: "tablist"' in content
-    assert 'id: "tree-tab-f2g"' in content
-    assert 'id: "tree-tab-fs"' in content
-    assert 'id: "tree-tab-radar"' in content
+    assert 'id: "tab-organizer"' in content
+    assert 'id: "tab-sync-mirror"' in content
+    assert 'id: "tab-system"' in content
     assert 'e.key === "ArrowRight"' in content
     assert 'e.key === "ArrowLeft"' in content
     assert 'e.key === "Home"' in content
     assert 'e.key === "End"' in content
+
+
+def test_dashboard_bundle_zero_mock_data_and_full_host_paths():
+    """Verify the built KISS dashboard bundle contains no fake demo invoices and never truncates host paths."""
+    bundle_path = Path(__file__).resolve().parents[3] / "src" / "hermes_auto_organizer" / "dashboard" / "dist" / "index.js"
+    content = bundle_path.read_text(encoding="utf-8")
+    assert "Rechnung_2026.pdf" not in content
+    assert "word-break: break-all" in content
+    assert "Live-Sortierkonzept" in content
+    assert "Vorab-Logik-Check" in content

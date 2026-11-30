@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from hermes_drive_index.core.cleaner import (
@@ -43,10 +44,14 @@ def test_detect_duplicates_exact_and_variants(tmp_path: Path):
 
 
 def test_classify_old_files():
+    now = datetime.now(timezone.utc)
+    old_tmp = (now - timedelta(days=400)).isoformat()
+    old_installer = (now - timedelta(days=200)).isoformat()
+    recent_pdf = (now - timedelta(days=5)).isoformat()
     files = [
-        LocalFile("1", "test.tmp", "application/octet-stream", "/tmp/test.tmp", 500, "2020-01-01T00:00:00+00:00", extension=".tmp"),
-        LocalFile("2", "installer.deb", "application/vnd.debian.binary-package", "/downloads/installer.deb", 50000, "2025-01-01T00:00:00+00:00", extension=".deb"),
-        LocalFile("3", "recent.pdf", "application/pdf", "/docs/recent.pdf", 2000, "2026-09-01T00:00:00+00:00", extension=".pdf"),
+        LocalFile("1", "test.tmp", "application/octet-stream", "/tmp/test.tmp", 500, old_tmp, extension=".tmp"),
+        LocalFile("2", "installer.deb", "application/vnd.debian.binary-package", "/downloads/installer.deb", 50000, old_installer, extension=".deb"),
+        LocalFile("3", "recent.pdf", "application/pdf", "/docs/recent.pdf", 2000, recent_pdf, extension=".pdf"),
     ]
     res = classify_old_files(files, days_threshold=90)
     assert res["safe_deletion_candidates"]["count"] == 2
