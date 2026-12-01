@@ -38,14 +38,186 @@ function tierBadge(tier, confidence) {
 
 function renderActionBadge(badge, idx) {
   let cls = "kiss-badge kiss-badge-slate";
-  if (badge.includes("KI-geprüft")) cls = "kiss-badge kiss-badge-purple";
-  else if (badge.includes("Cross-Drive")) cls = "kiss-badge kiss-badge-blue";
+  if (badge.includes("KI-geprüft") || badge.includes("KI-Dossier") || badge.startsWith("@")) cls = "kiss-badge kiss-badge-purple";
+  else if (badge.includes("Gelernte Regel")) cls = "kiss-badge kiss-badge-green";
+  else if (badge.includes("Zu erledigen")) cls = "kiss-badge kiss-badge-yellow";
+  else if (badge.includes("Müll-Kandidat") || badge.includes("Kollision")) cls = "kiss-badge kiss-badge-red";
+  else if (badge.includes("Cross-Drive") || badge.includes("Business")) cls = "kiss-badge kiss-badge-blue";
   else if (badge.includes("Ganzer Ordner") || badge.includes("KISS-Struktur")) cls = "kiss-badge kiss-badge-yellow";
-  else if (badge.includes("Kollision")) cls = "kiss-badge kiss-badge-red";
   return (
     <span key={idx} className={cls}>
       {badge}
     </span>
+  );
+}
+
+function InlineFeedbackEditor({ act, availableTargets, onSubmitFeedback, onCancel }) {
+  const dos = act.dossier || {};
+  const currentParent =
+    act.action_type !== "LEAVE_UNCLEAR" && act.target_host_path
+      ? act.target_host_path.slice(0, Math.max(0, act.target_host_path.lastIndexOf("/")))
+      : "";
+
+  const [correctTarget, setCorrectTarget] = useState("");
+  const [reasonDe, setReasonDe] = useState("");
+  const [gtdState, setGtdState] = useState(dos.gtd_state || "");
+  const [sphere, setSphere] = useState(dos.sphere || "");
+  const [docKind, setDocKind] = useState(dos.doc_kind || "");
+  const [learnPos, setLearnPos] = useState(true);
+  const [learnNeg, setLearnNeg] = useState(Boolean(currentParent));
+  const [saving, setSaving] = useState(false);
+
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      await onSubmitFeedback({
+        action_id: act.action_id,
+        source_host_path: act.source_host_path,
+        wrong_target_host_path: currentParent,
+        correct_target_host_path: correctTarget || "LEAVE_IN_PLACE",
+        user_reason_de: reasonDe,
+        learn_positive_rule: learnPos && Boolean(correctTarget) && correctTarget !== "LEAVE_IN_PLACE",
+        learn_negative_block: learnNeg && Boolean(currentParent),
+        corrected_gtd_state: gtdState !== (dos.gtd_state || "") ? gtdState : "",
+        corrected_sphere: sphere !== (dos.sphere || "") ? sphere : "",
+        corrected_doc_kind: docKind !== (dos.doc_kind || "") ? docKind : "",
+      });
+      onCancel();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div
+      className="kiss-logic-item"
+      style={{ marginTop: "0.45rem", borderColor: "#f59e0b", background: "rgba(15, 23, 42, 0.96)" }}
+    >
+      <div className="kiss-row" style={{ justifyContent: "space-between" }}>
+        <strong style={{ fontSize: "0.82rem", color: "#fde047" }}>
+          🧠 Vorschlag korrigieren & dem System dauerhaft beibringen („{act.file_name}“)
+        </strong>
+        <button type="button" className="kiss-btn-ghost kiss-btn-xs" onClick={onCancel}>
+          ✕ Abbrechen
+        </button>
+      </div>
+
+      <div className="kiss-row">
+        <select
+          className="kiss-select"
+          style={{ flex: "1 1 320px", fontSize: "0.78rem" }}
+          value={correctTarget}
+          onChange={(e) => setCorrectTarget(e.target.value)}
+          aria-label={`Richtigen Zielordner für ${act.file_name} wählen`}
+        >
+          <option value="">— Richtigen Zielordner wählen (oder unten im Ordner belassen) —</option>
+          <option value="LEAVE_IN_PLACE">✋ Im aktuellen Ordner belassen (nicht verschieben)</option>
+          {(availableTargets || []).map((dir) => (
+            <option key={dir} value={dir}>
+              {dir}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      <div className="kiss-row">
+        <select
+          className="kiss-select"
+          style={{ fontSize: "0.75rem" }}
+          value={gtdState}
+          onChange={(e) => setGtdState(e.target.value)}
+          aria-label="GTD-Status korrigieren"
+        >
+          <option value="">GTD-Status beibehalten</option>
+          <option value="actionable">⚡ Zu erledigen</option>
+          <option value="project_support">📂 Projektmaterial</option>
+          <option value="reference">📚 Referenz / Ablage</option>
+          <option value="someday">⏳ Irgendwann</option>
+          <option value="trash_candidate">🗑️ Müll-Kandidat</option>
+        </select>
+
+        <select
+          className="kiss-select"
+          style={{ fontSize: "0.75rem" }}
+          value={sphere}
+          onChange={(e) => setSphere(e.target.value)}
+          aria-label="Lebensbereich korrigieren"
+        >
+          <option value="">Bereich beibehalten</option>
+          <option value="business">💼 Business</option>
+          <option value="private">🏠 Privat</option>
+          <option value="it_system">🛠️ IT / System</option>
+          <option value="media">🎬 Medien</option>
+          <option value="shared">🤝 Austausch</option>
+        </select>
+
+        <select
+          className="kiss-select"
+          style={{ fontSize: "0.75rem" }}
+          value={docKind}
+          onChange={(e) => setDocKind(e.target.value)}
+          aria-label="Dokumenttyp korrigieren"
+        >
+          <option value="">Dokumenttyp beibehalten</option>
+          <option value="invoice_receipt">🧾 Rechnung/Beleg</option>
+          <option value="data_export_csv">📊 Daten/Tabelle/CSV</option>
+          <option value="contract_legal">📑 Vertrag/Recht</option>
+          <option value="tax_authority">🏛️ Steuer/Behörde</option>
+          <option value="document_notes">📄 Dokument/Notiz</option>
+          <option value="photo_graphic">🖼️ Foto/Grafik</option>
+          <option value="video_media">🎥 Video</option>
+          <option value="audio_voice">🎙️ Audio/Sprachnotiz</option>
+          <option value="archive_bundle">📦 Archiv</option>
+          <option value="code_config">💻 Code/Config</option>
+        </select>
+      </div>
+
+      <div className="kiss-row">
+        <input
+          type="text"
+          className="kiss-input"
+          style={{ flex: "1 1 300px", fontSize: "0.78rem" }}
+          placeholder="Warum war der Vorschlag falsch? (z. B. 'Geschäftliche API-Abrechnung, gehört nie in Bilder')"
+          value={reasonDe}
+          onChange={(e) => setReasonDe(e.target.value)}
+          aria-label="Begründung für das Lernsystem"
+        />
+      </div>
+
+      <div className="kiss-row" style={{ justifyContent: "space-between" }}>
+        <div className="kiss-row" style={{ gap: "0.85rem", fontSize: "0.76rem", color: "#cbd5e1" }}>
+          <label className="kiss-row" style={{ cursor: "pointer" }}>
+            <input
+              type="checkbox"
+              className="kiss-checkbox"
+              checked={learnPos}
+              onChange={(e) => setLearnPos(e.target.checked)}
+            />
+            <span>📏 Als Positiv-Regel für ähnliche Dateien merken</span>
+          </label>
+          {currentParent && (
+            <label className="kiss-row" style={{ cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                className="kiss-checkbox"
+                checked={learnNeg}
+                onChange={(e) => setLearnNeg(e.target.checked)}
+              />
+              <span>🚫 Nie wieder diesen Dateityp nach „{currentParent}“ vorschlagen</span>
+            </label>
+          )}
+        </div>
+
+        <button
+          type="button"
+          className="kiss-btn kiss-btn-xs kiss-btn-success"
+          disabled={saving}
+          onClick={handleSave}
+        >
+          {saving ? "Speichere…" : "💾 Korrigieren & dazulernen"}
+        </button>
+      </div>
+    </div>
   );
 }
 
@@ -75,9 +247,11 @@ export function ExpandablePlanTree({
   onInspectMedia,
   inspectingMedia,
   activeModels,
+  onSubmitFeedback,
 }) {
   const [tierFilter, setTierFilter] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
+  const [editingFeedbackId, setEditingFeedbackId] = useState(null);
   const [expandedGroups, setExpandedGroups] = useState(() => {
     const initial = {};
     (manifest.groups || []).forEach((g) => {
@@ -259,6 +433,18 @@ export function ExpandablePlanTree({
                           {(act.badges || []).map((b, idx) => renderActionBadge(b, idx))}
                         </div>
                         <div className="kiss-row">
+                          {onSubmitFeedback && !act.is_structure_fix && (
+                            <button
+                              type="button"
+                              className="kiss-btn kiss-btn-warning kiss-btn-xs"
+                              onClick={() =>
+                                setEditingFeedbackId((prev) => (prev === act.action_id ? null : act.action_id))
+                              }
+                              title="Vorschlag oder Label als falsch melden und dauerhafte Regel lernen"
+                            >
+                              👎 Falsch / Korrigieren
+                            </button>
+                          )}
                           {!act.is_structure_fix && (
                             <button
                               type="button"
@@ -283,10 +469,27 @@ export function ExpandablePlanTree({
                           <span className="kiss-diff-label">Nach:</span>
                           {renderHighlightedTarget(act.source_host_path, act.target_host_path)}
                         </div>
+                        {act.dossier && act.dossier.summary_de && (
+                          <div style={{ fontSize: "0.78rem", color: "#93c5fd", marginTop: "0.15rem" }}>
+                            <strong>🔬 Datei-Inhalt:</strong> {act.dossier.summary_de}
+                            {act.dossier.archive_members_preview && act.dossier.archive_members_preview.length > 0
+                              ? ` (Archiv-Inhalt: ${act.dossier.archive_members_preview.slice(0, 4).join(", ")})`
+                              : ""}
+                          </div>
+                        )}
                         <div style={{ fontSize: "0.78rem", color: "#cbd5e1", marginTop: "0.15rem" }}>
                           <strong>Grund:</strong> {act.reason_de}
                         </div>
                       </div>
+
+                      {editingFeedbackId === act.action_id && onSubmitFeedback && (
+                        <InlineFeedbackEditor
+                          act={act}
+                          availableTargets={manifest.available_target_dirs}
+                          onSubmitFeedback={onSubmitFeedback}
+                          onCancel={() => setEditingFeedbackId(null)}
+                        />
+                      )}
                     </div>
                   );
                 })}
@@ -399,6 +602,18 @@ export function ExpandablePlanTree({
                             </option>
                           ))}
                         </select>
+                        {onSubmitFeedback && (
+                          <button
+                            type="button"
+                            className="kiss-btn kiss-btn-warning kiss-btn-xs"
+                            onClick={() =>
+                              setEditingFeedbackId((prev) => (prev === act.action_id ? null : act.action_id))
+                            }
+                            title="Richtige Zuordnung & Regel dauerhaft beibringen"
+                          >
+                            ✏️ Regel beibringen
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="kiss-btn-ghost kiss-btn-xs"
@@ -422,10 +637,24 @@ export function ExpandablePlanTree({
                           </span>
                         </div>
                       )}
+                      {act.dossier && act.dossier.summary_de && (
+                        <div style={{ fontSize: "0.78rem", color: "#93c5fd" }}>
+                          <strong>🔬 Datei-Inhalt:</strong> {act.dossier.summary_de}
+                        </div>
+                      )}
                       <div style={{ fontSize: "0.78rem", color: "#94a3b8" }}>
                         {act.reason_de}
                       </div>
                     </div>
+
+                    {editingFeedbackId === act.action_id && onSubmitFeedback && (
+                      <InlineFeedbackEditor
+                        act={act}
+                        availableTargets={manifest.available_target_dirs}
+                        onSubmitFeedback={onSubmitFeedback}
+                        onCancel={() => setEditingFeedbackId(null)}
+                      />
+                    )}
                   </div>
                 );
               })}

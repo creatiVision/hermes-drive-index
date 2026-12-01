@@ -634,6 +634,239 @@
     )), /* @__PURE__ */ h("div", { style: { fontSize: "0.8rem", color: "#cbd5e1" } }, iss.explanation_de), iss.recommendation_de && /* @__PURE__ */ h("div", { style: { fontSize: "0.78rem", color: "#86efac" } }, /* @__PURE__ */ h("strong", null, "Empfehlung:"), " ", iss.recommendation_de))))));
   }
 
+  // src/components/StructureIntentGatePanel.jsx
+  function StructureIntentGatePanel({
+    intentAudit,
+    onAnswerQuestion,
+    onToggleUnlockGate
+  }) {
+    const [notesByQid, setNotesByQid] = useState({});
+    const [busyQid, setBusyQid] = useState(null);
+    const [showResolved, setShowResolved] = useState(false);
+    if (!intentAudit) return null;
+    const isReady = Boolean(intentAudit.is_ready_for_sorting);
+    const blockingCount = intentAudit.blocking_open_count || 0;
+    const optionalCount = intentAudit.optional_open_count || 0;
+    const openQuestions = intentAudit.open_questions || [];
+    const resolvedQuestions = intentAudit.resolved_questions || [];
+    const handlePickOption = async (questionId, optionId) => {
+      setBusyQid(questionId);
+      try {
+        await onAnswerQuestion(questionId, optionId, notesByQid[questionId] || "");
+      } finally {
+        setBusyQid(null);
+      }
+    };
+    return /* @__PURE__ */ h(
+      "section",
+      {
+        className: "kiss-card",
+        style: { borderColor: isReady ? "#22c55e" : "#eab308" },
+        "aria-label": "Struktur und User-Intent Gate"
+      },
+      /* @__PURE__ */ h("div", { className: "kiss-card-header" }, /* @__PURE__ */ h("div", null, /* @__PURE__ */ h("div", { className: "kiss-section-label" }, "🧭 Gate 1 · Bestehende Struktur & User-Intent hinterfragen (vor dem Sortieren)"), /* @__PURE__ */ h("div", { style: { fontSize: "0.84rem", color: "#e2e8f0", marginTop: "0.15rem" } }, isReady ? "✅ Struktur-Intent ist geklärt — das Sortier-Gate ist offen (Domänen & Ordnerzwecke sind aktiv)." : `🔒 Noch ${blockingCount} klärungsbedürftige Struktur-Frage(n) offen — bitte zuerst beantworten, damit nichts falsch einsortiert wird.`)), /* @__PURE__ */ h("div", { className: "kiss-row" }, isReady ? /* @__PURE__ */ h("span", { className: "kiss-badge kiss-badge-green" }, "✅ Sortier-Gate offen") : /* @__PURE__ */ h("span", { className: "kiss-badge kiss-badge-yellow" }, "🔒 ", blockingCount, " Blocker offen"), optionalCount > 0 && /* @__PURE__ */ h("span", { className: "kiss-badge kiss-badge-slate" }, "💡 ", optionalCount, " optionale Rückfrage(n)"), !isReady && /* @__PURE__ */ h(
+        "button",
+        {
+          type: "button",
+          className: "kiss-btn kiss-btn-warning kiss-btn-xs",
+          onClick: () => onToggleUnlockGate(true),
+          title: "Offene Fragen vorläufig mit den abgeleiteten Standard-Annahmen überspringen"
+        },
+        "⚡ Mit Standard-Annahmen freischalten"
+      ), intentAudit.gate_unlocked_override && blockingCount > 0 && /* @__PURE__ */ h(
+        "button",
+        {
+          type: "button",
+          className: "kiss-btn-ghost kiss-btn-xs",
+          onClick: () => onToggleUnlockGate(false)
+        },
+        "🔒 Gate wieder streng prüfen"
+      ), resolvedQuestions.length > 0 && /* @__PURE__ */ h(
+        "button",
+        {
+          type: "button",
+          className: "kiss-btn-ghost kiss-btn-xs",
+          onClick: () => setShowResolved((v) => !v)
+        },
+        showResolved ? "▾ Geklärte ausblenden" : `▸ ${resolvedQuestions.length} geklärte Antwort(en)`
+      ))),
+      openQuestions.length > 0 && /* @__PURE__ */ h("div", { style: { display: "flex", flexDirection: "column", gap: "0.65rem" } }, openQuestions.map((q) => /* @__PURE__ */ h(
+        "div",
+        {
+          key: q.question_id,
+          className: "kiss-logic-item",
+          style: { borderColor: q.blocking ? "#eab308" : "#475569" }
+        },
+        /* @__PURE__ */ h("div", { className: "kiss-row", style: { justifyContent: "space-between" } }, /* @__PURE__ */ h("div", { className: "kiss-row" }, /* @__PURE__ */ h("span", { className: `kiss-badge ${q.blocking ? "kiss-badge-yellow" : "kiss-badge-slate"}` }, q.blocking ? "🔒 Vor Sortierung klären" : "💡 Optional"), /* @__PURE__ */ h("strong", { style: { fontSize: "0.86rem" } }, q.title_de)), /* @__PURE__ */ h(CopyPathButton, { path: q.host_path })),
+        /* @__PURE__ */ h("div", { style: { fontSize: "0.8rem", color: "#cbd5e1" } }, q.explanation_de),
+        /* @__PURE__ */ h("div", { className: "kiss-row" }, /* @__PURE__ */ h(
+          "input",
+          {
+            type: "text",
+            className: "kiss-input",
+            style: { flex: "1 1 260px", fontSize: "0.78rem", padding: "0.32rem 0.6rem" },
+            placeholder: "Optional: Eigene Notiz / feinere Regel für diesen Ordner…",
+            value: notesByQid[q.question_id] || "",
+            onChange: (e) => setNotesByQid((prev) => ({ ...prev, [q.question_id]: e.target.value })),
+            "aria-label": `Eigene Notiz zu ${q.host_path}`
+          }
+        )),
+        /* @__PURE__ */ h("div", { className: "kiss-row" }, (q.options || []).map((opt) => /* @__PURE__ */ h(
+          "button",
+          {
+            key: opt.option_id,
+            type: "button",
+            className: "kiss-btn kiss-btn-xs",
+            disabled: busyQid === q.question_id,
+            onClick: () => handlePickOption(q.question_id, opt.option_id)
+          },
+          opt.label_de
+        )))
+      ))),
+      showResolved && resolvedQuestions.length > 0 && /* @__PURE__ */ h("div", { style: { display: "flex", flexDirection: "column", gap: "0.4rem", borderTop: "1px solid #334155", paddingTop: "0.55rem" } }, resolvedQuestions.map((rq) => /* @__PURE__ */ h("div", { key: rq.question_id, className: "kiss-row", style: { justifyContent: "space-between", fontSize: "0.78rem", color: "#94a3b8" } }, /* @__PURE__ */ h("span", null, "✅ ", /* @__PURE__ */ h("strong", null, rq.host_path), " → Antwort: ", /* @__PURE__ */ h("code", null, rq.chosen_option_id), rq.user_note_de ? ` (${rq.user_note_de})` : ""))))
+    );
+  }
+
+  // src/components/BackgroundAnalyzerBar.jsx
+  var GTD_FILTERS = [
+    { id: "all", label: "Alle Dateien" },
+    { id: "actionable", label: "⚡ Zu erledigen" },
+    { id: "project_support", label: "📂 Projektmaterial" },
+    { id: "reference", label: "📚 Referenz / Ablage" },
+    { id: "someday", label: "⏳ Irgendwann" },
+    { id: "trash_candidate", label: "🗑️ Müll-Kandidat" },
+    { id: "unanalyzed", label: "⏳ Noch in Analyse" }
+  ];
+  function BackgroundAnalyzerBar({
+    analyzerStatus,
+    hostPath,
+    gtdFilter,
+    onChangeGtdFilter,
+    onControlAnalyzer,
+    busyControl
+  }) {
+    const st = analyzerStatus || {};
+    const state = st.state || "idle";
+    const folderSummary = st.folder_summary || null;
+    const gtdCounts = folderSummary && folderSummary.gtd_counts || {};
+    let stateBadge = /* @__PURE__ */ h("span", { className: "kiss-badge kiss-badge-slate" }, "💤 Hintergrund-Analyse bereit");
+    if (state === "running") {
+      stateBadge = /* @__PURE__ */ h("span", { className: "kiss-badge kiss-badge-green" }, "🟢 Hintergrund-Analyse aktiv");
+    } else if (state === "paused") {
+      stateBadge = /* @__PURE__ */ h("span", { className: "kiss-badge kiss-badge-yellow" }, "⏸ Pausiert");
+    }
+    return /* @__PURE__ */ h("section", { className: "kiss-card", "aria-label": "Hintergrund-Dateiverständnis und GTD-Filter" }, /* @__PURE__ */ h("div", { className: "kiss-card-header" }, /* @__PURE__ */ h("div", null, /* @__PURE__ */ h("div", { className: "kiss-section-label" }, "🔬 Hintergrund-Dateiverständnis (Understand-First · SHA-256 Cache) & GTD-Vorab-Labels"), /* @__PURE__ */ h("div", { style: { fontSize: "0.8rem", color: "#cbd5e1", marginTop: "0.1rem" } }, "Jede Datei wird erst inhaltlich verstanden (PDF/CSV/ZIP-Inhalt/Medien) und vorab nach GTD + Bereich gelabelt — kein Raten aus Dateinamen.")), /* @__PURE__ */ h("div", { className: "kiss-row" }, stateBadge, /* @__PURE__ */ h("span", { className: "kiss-badge kiss-badge-blue" }, "🗂️ ", st.total_cached_dossiers || 0, " Dossiers im SHA-256-Cache"), folderSummary && /* @__PURE__ */ h("span", { className: "kiss-badge kiss-badge-purple" }, "📂 Aktueller Ordner: ", folderSummary.analyzed_files, " / ", folderSummary.total_files, " verstanden"))), /* @__PURE__ */ h("div", { className: "kiss-row", style: { justifyContent: "space-between" } }, /* @__PURE__ */ h("div", { className: "kiss-row" }, state !== "running" ? /* @__PURE__ */ h(
+      "button",
+      {
+        type: "button",
+        className: "kiss-btn kiss-btn-xs kiss-btn-success",
+        disabled: busyControl,
+        onClick: () => onControlAnalyzer("start", hostPath)
+      },
+      "▶ Hintergrund-Scan starten"
+    ) : /* @__PURE__ */ h(
+      "button",
+      {
+        type: "button",
+        className: "kiss-btn kiss-btn-xs kiss-btn-warning",
+        disabled: busyControl,
+        onClick: () => onControlAnalyzer("pause", hostPath)
+      },
+      "⏸ Pausieren"
+    ), hostPath && /* @__PURE__ */ h(
+      "button",
+      {
+        type: "button",
+        className: "kiss-btn kiss-btn-xs kiss-btn-purple",
+        disabled: busyControl,
+        onClick: () => onControlAnalyzer("analyze_now", hostPath),
+        title: "Analysiert sofort einen Batch noch unbekannter Dateien (inkl. Medien) im gewählten Ordner"
+      },
+      busyControl ? "Analysiere Inhalt…" : "⚡ Gewählten Ordner sofort analysieren (Batch)"
+    )), /* @__PURE__ */ h("label", { className: "kiss-row", style: { fontSize: "0.78rem", color: "#cbd5e1", cursor: "pointer" } }, /* @__PURE__ */ h(
+      "input",
+      {
+        type: "checkbox",
+        className: "kiss-checkbox",
+        checked: Boolean(st.write_xattr),
+        onChange: (e) => onControlAnalyzer("status", hostPath, e.target.checked)
+      }
+    ), /* @__PURE__ */ h("span", null, "🏷️ Vorab-Labels zusätzlich verlustfrei in Linux-", /* @__PURE__ */ h("code", null, "xattr"), " speichern"))), st.current_file && /* @__PURE__ */ h("div", { style: { fontSize: "0.76rem", color: "#7dd3fc" } }, "🔄 Analysiere gerade: ", /* @__PURE__ */ h("span", { className: "kiss-path" }, st.current_file)), /* @__PURE__ */ h("div", { className: "kiss-row", role: "group", "aria-label": "Nach GTD-Status filtern" }, /* @__PURE__ */ h("span", { style: { fontSize: "0.74rem", fontWeight: 700, color: "#94a3b8" } }, "GTD-Vorab-Filter:"), GTD_FILTERS.map((gf) => {
+      const cnt = gf.id === "all" ? folderSummary ? folderSummary.total_files : null : gtdCounts[gf.id] || 0;
+      return /* @__PURE__ */ h(
+        "button",
+        {
+          key: gf.id,
+          type: "button",
+          className: `kiss-pill ${(gtdFilter || "all") === gf.id ? "active" : ""}`,
+          onClick: () => onChangeGtdFilter(gf.id)
+        },
+        gf.label,
+        cnt !== null ? ` (${cnt})` : ""
+      );
+    })));
+  }
+
+  // src/components/LearningMemoryPanel.jsx
+  function LearningMemoryPanel({
+    learningOverview,
+    onDeleteRule,
+    onDeleteFeedback
+  }) {
+    const [expanded, setExpanded] = useState(false);
+    if (!learningOverview) return null;
+    const counts = learningOverview.counts || {};
+    const rules = learningOverview.rules || [];
+    const events = learningOverview.feedback_events || [];
+    if (rules.length === 0 && events.length === 0) {
+      return null;
+    }
+    return /* @__PURE__ */ h("section", { className: "kiss-card", "aria-label": "Gelerntes Wissen und Regeln" }, /* @__PURE__ */ h("div", { className: "kiss-card-header" }, /* @__PURE__ */ h("div", { className: "kiss-row" }, /* @__PURE__ */ h(
+      "button",
+      {
+        type: "button",
+        className: "kiss-btn-ghost kiss-btn-xs",
+        onClick: () => setExpanded((v) => !v),
+        "aria-expanded": expanded
+      },
+      expanded ? "▾ Zuklappen" : "▸ Einsehen / Bearbeiten"
+    ), /* @__PURE__ */ h("div", null, /* @__PURE__ */ h("div", { className: "kiss-section-label" }, "🧠 Continuous Learning · Gelernte Regeln, Verbote & Korrekturen"))), /* @__PURE__ */ h("div", { className: "kiss-row" }, /* @__PURE__ */ h("span", { className: "kiss-badge kiss-badge-green" }, "📏 ", counts.positive_rules || 0, " Positiv-Regel(n)"), /* @__PURE__ */ h("span", { className: "kiss-badge kiss-badge-red" }, "🚫 ", counts.negative_blocks || 0, " Nie-wieder-Verbot(e)"), /* @__PURE__ */ h("span", { className: "kiss-badge kiss-badge-purple" }, "🏷️ ", counts.label_overrides || 0, " Label-Regel(n)"), /* @__PURE__ */ h("span", { className: "kiss-badge kiss-badge-slate" }, "📝 ", counts.feedback_events || 0, " Beispiel(e)"))), expanded && /* @__PURE__ */ h("div", { style: { display: "flex", flexDirection: "column", gap: "0.65rem" } }, rules.length > 0 && /* @__PURE__ */ h("div", { style: { display: "flex", flexDirection: "column", gap: "0.4rem" } }, /* @__PURE__ */ h("strong", { style: { fontSize: "0.8rem", color: "#cbd5e1" } }, "Aktive deterministische Regeln:"), rules.map((r) => {
+      const isNeg = r.rule_kind === "negative_block";
+      const isLbl = r.rule_kind === "label_override";
+      return /* @__PURE__ */ h("div", { key: r.rule_id, className: "kiss-logic-item", style: { padding: "0.55rem 0.75rem" } }, /* @__PURE__ */ h("div", { className: "kiss-row", style: { justifyContent: "space-between" } }, /* @__PURE__ */ h("div", { className: "kiss-row" }, /* @__PURE__ */ h("span", { className: `kiss-badge ${isNeg ? "kiss-badge-red" : isLbl ? "kiss-badge-purple" : "kiss-badge-green"}` }, isNeg ? "🚫 Nie wieder" : isLbl ? "🏷️ Label-Korrektur" : "📏 Positiv-Routing"), /* @__PURE__ */ h("span", { className: "kiss-path", style: { fontSize: "0.78rem" } }, [
+        r.match_doc_kind && `Typ=${r.match_doc_kind}`,
+        r.match_sphere && `Bereich=${r.match_sphere}`,
+        r.match_entity_tag && `Entität=@${r.match_entity_tag}`,
+        r.match_filename_glob && `Muster=${r.match_filename_glob}`
+      ].filter(Boolean).join(" · "), r.target_host_path ? ` → ${r.target_host_path}` : ""), /* @__PURE__ */ h("span", { className: "kiss-badge kiss-badge-slate" }, r.hit_count || 0, "× angewendet")), /* @__PURE__ */ h(
+        "button",
+        {
+          type: "button",
+          className: "kiss-btn-ghost kiss-btn-xs",
+          onClick: () => onDeleteRule(r.rule_id)
+        },
+        "🗑️ Regel löschen"
+      )), r.reason_de && /* @__PURE__ */ h("div", { style: { fontSize: "0.76rem", color: "#94a3b8" } }, "Grund: ", r.reason_de));
+    })), events.length > 0 && /* @__PURE__ */ h("div", { style: { display: "flex", flexDirection: "column", gap: "0.35rem" } }, /* @__PURE__ */ h("strong", { style: { fontSize: "0.8rem", color: "#cbd5e1" } }, "Gelernte Few-Shot-Beispiele:"), events.slice(0, 12).map((ev) => /* @__PURE__ */ h(
+      "div",
+      {
+        key: ev.feedback_id,
+        className: "kiss-row",
+        style: { justifyContent: "space-between", fontSize: "0.76rem", color: "#cbd5e1", borderBottom: "1px solid #1e293b", paddingBottom: "0.25rem" }
+      },
+      /* @__PURE__ */ h("span", null, /* @__PURE__ */ h("strong", null, ev.file_name), ": falsch war ", /* @__PURE__ */ h("code", null, ev.wrong_target_host_path || "—"), " → richtig:", " ", /* @__PURE__ */ h("code", null, ev.correct_target_host_path || "Im Ordner belassen"), ev.user_reason_de ? ` („${ev.user_reason_de}")` : ""),
+      /* @__PURE__ */ h(
+        "button",
+        {
+          type: "button",
+          className: "kiss-btn-ghost kiss-btn-xs",
+          onClick: () => onDeleteFeedback(ev.feedback_id)
+        },
+        "✕"
+      )
+    )))));
+  }
+
   // src/components/DriveConceptCard.jsx
   function DriveConceptCard({
     concept,
@@ -748,11 +981,155 @@
   }
   function renderActionBadge(badge, idx) {
     let cls = "kiss-badge kiss-badge-slate";
-    if (badge.includes("KI-geprüft")) cls = "kiss-badge kiss-badge-purple";
-    else if (badge.includes("Cross-Drive")) cls = "kiss-badge kiss-badge-blue";
+    if (badge.includes("KI-geprüft") || badge.includes("KI-Dossier") || badge.startsWith("@")) cls = "kiss-badge kiss-badge-purple";
+    else if (badge.includes("Gelernte Regel")) cls = "kiss-badge kiss-badge-green";
+    else if (badge.includes("Zu erledigen")) cls = "kiss-badge kiss-badge-yellow";
+    else if (badge.includes("Müll-Kandidat") || badge.includes("Kollision")) cls = "kiss-badge kiss-badge-red";
+    else if (badge.includes("Cross-Drive") || badge.includes("Business")) cls = "kiss-badge kiss-badge-blue";
     else if (badge.includes("Ganzer Ordner") || badge.includes("KISS-Struktur")) cls = "kiss-badge kiss-badge-yellow";
-    else if (badge.includes("Kollision")) cls = "kiss-badge kiss-badge-red";
     return /* @__PURE__ */ h("span", { key: idx, className: cls }, badge);
+  }
+  function InlineFeedbackEditor({ act, availableTargets, onSubmitFeedback, onCancel }) {
+    const dos = act.dossier || {};
+    const currentParent = act.action_type !== "LEAVE_UNCLEAR" && act.target_host_path ? act.target_host_path.slice(0, Math.max(0, act.target_host_path.lastIndexOf("/"))) : "";
+    const [correctTarget, setCorrectTarget] = useState("");
+    const [reasonDe, setReasonDe] = useState("");
+    const [gtdState, setGtdState] = useState(dos.gtd_state || "");
+    const [sphere, setSphere] = useState(dos.sphere || "");
+    const [docKind, setDocKind] = useState(dos.doc_kind || "");
+    const [learnPos, setLearnPos] = useState(true);
+    const [learnNeg, setLearnNeg] = useState(Boolean(currentParent));
+    const [saving, setSaving] = useState(false);
+    const handleSave = async () => {
+      setSaving(true);
+      try {
+        await onSubmitFeedback({
+          action_id: act.action_id,
+          source_host_path: act.source_host_path,
+          wrong_target_host_path: currentParent,
+          correct_target_host_path: correctTarget || "LEAVE_IN_PLACE",
+          user_reason_de: reasonDe,
+          learn_positive_rule: learnPos && Boolean(correctTarget) && correctTarget !== "LEAVE_IN_PLACE",
+          learn_negative_block: learnNeg && Boolean(currentParent),
+          corrected_gtd_state: gtdState !== (dos.gtd_state || "") ? gtdState : "",
+          corrected_sphere: sphere !== (dos.sphere || "") ? sphere : "",
+          corrected_doc_kind: docKind !== (dos.doc_kind || "") ? docKind : ""
+        });
+        onCancel();
+      } finally {
+        setSaving(false);
+      }
+    };
+    return /* @__PURE__ */ h(
+      "div",
+      {
+        className: "kiss-logic-item",
+        style: { marginTop: "0.45rem", borderColor: "#f59e0b", background: "rgba(15, 23, 42, 0.96)" }
+      },
+      /* @__PURE__ */ h("div", { className: "kiss-row", style: { justifyContent: "space-between" } }, /* @__PURE__ */ h("strong", { style: { fontSize: "0.82rem", color: "#fde047" } }, "🧠 Vorschlag korrigieren & dem System dauerhaft beibringen („", act.file_name, "“)"), /* @__PURE__ */ h("button", { type: "button", className: "kiss-btn-ghost kiss-btn-xs", onClick: onCancel }, "✕ Abbrechen")),
+      /* @__PURE__ */ h("div", { className: "kiss-row" }, /* @__PURE__ */ h(
+        "select",
+        {
+          className: "kiss-select",
+          style: { flex: "1 1 320px", fontSize: "0.78rem" },
+          value: correctTarget,
+          onChange: (e) => setCorrectTarget(e.target.value),
+          "aria-label": `Richtigen Zielordner für ${act.file_name} wählen`
+        },
+        /* @__PURE__ */ h("option", { value: "" }, "— Richtigen Zielordner wählen (oder unten im Ordner belassen) —"),
+        /* @__PURE__ */ h("option", { value: "LEAVE_IN_PLACE" }, "✋ Im aktuellen Ordner belassen (nicht verschieben)"),
+        (availableTargets || []).map((dir) => /* @__PURE__ */ h("option", { key: dir, value: dir }, dir))
+      )),
+      /* @__PURE__ */ h("div", { className: "kiss-row" }, /* @__PURE__ */ h(
+        "select",
+        {
+          className: "kiss-select",
+          style: { fontSize: "0.75rem" },
+          value: gtdState,
+          onChange: (e) => setGtdState(e.target.value),
+          "aria-label": "GTD-Status korrigieren"
+        },
+        /* @__PURE__ */ h("option", { value: "" }, "GTD-Status beibehalten"),
+        /* @__PURE__ */ h("option", { value: "actionable" }, "⚡ Zu erledigen"),
+        /* @__PURE__ */ h("option", { value: "project_support" }, "📂 Projektmaterial"),
+        /* @__PURE__ */ h("option", { value: "reference" }, "📚 Referenz / Ablage"),
+        /* @__PURE__ */ h("option", { value: "someday" }, "⏳ Irgendwann"),
+        /* @__PURE__ */ h("option", { value: "trash_candidate" }, "🗑️ Müll-Kandidat")
+      ), /* @__PURE__ */ h(
+        "select",
+        {
+          className: "kiss-select",
+          style: { fontSize: "0.75rem" },
+          value: sphere,
+          onChange: (e) => setSphere(e.target.value),
+          "aria-label": "Lebensbereich korrigieren"
+        },
+        /* @__PURE__ */ h("option", { value: "" }, "Bereich beibehalten"),
+        /* @__PURE__ */ h("option", { value: "business" }, "💼 Business"),
+        /* @__PURE__ */ h("option", { value: "private" }, "🏠 Privat"),
+        /* @__PURE__ */ h("option", { value: "it_system" }, "🛠️ IT / System"),
+        /* @__PURE__ */ h("option", { value: "media" }, "🎬 Medien"),
+        /* @__PURE__ */ h("option", { value: "shared" }, "🤝 Austausch")
+      ), /* @__PURE__ */ h(
+        "select",
+        {
+          className: "kiss-select",
+          style: { fontSize: "0.75rem" },
+          value: docKind,
+          onChange: (e) => setDocKind(e.target.value),
+          "aria-label": "Dokumenttyp korrigieren"
+        },
+        /* @__PURE__ */ h("option", { value: "" }, "Dokumenttyp beibehalten"),
+        /* @__PURE__ */ h("option", { value: "invoice_receipt" }, "🧾 Rechnung/Beleg"),
+        /* @__PURE__ */ h("option", { value: "data_export_csv" }, "📊 Daten/Tabelle/CSV"),
+        /* @__PURE__ */ h("option", { value: "contract_legal" }, "📑 Vertrag/Recht"),
+        /* @__PURE__ */ h("option", { value: "tax_authority" }, "🏛️ Steuer/Behörde"),
+        /* @__PURE__ */ h("option", { value: "document_notes" }, "📄 Dokument/Notiz"),
+        /* @__PURE__ */ h("option", { value: "photo_graphic" }, "🖼️ Foto/Grafik"),
+        /* @__PURE__ */ h("option", { value: "video_media" }, "🎥 Video"),
+        /* @__PURE__ */ h("option", { value: "audio_voice" }, "🎙️ Audio/Sprachnotiz"),
+        /* @__PURE__ */ h("option", { value: "archive_bundle" }, "📦 Archiv"),
+        /* @__PURE__ */ h("option", { value: "code_config" }, "💻 Code/Config")
+      )),
+      /* @__PURE__ */ h("div", { className: "kiss-row" }, /* @__PURE__ */ h(
+        "input",
+        {
+          type: "text",
+          className: "kiss-input",
+          style: { flex: "1 1 300px", fontSize: "0.78rem" },
+          placeholder: "Warum war der Vorschlag falsch? (z. B. 'Geschäftliche API-Abrechnung, gehört nie in Bilder')",
+          value: reasonDe,
+          onChange: (e) => setReasonDe(e.target.value),
+          "aria-label": "Begründung für das Lernsystem"
+        }
+      )),
+      /* @__PURE__ */ h("div", { className: "kiss-row", style: { justifyContent: "space-between" } }, /* @__PURE__ */ h("div", { className: "kiss-row", style: { gap: "0.85rem", fontSize: "0.76rem", color: "#cbd5e1" } }, /* @__PURE__ */ h("label", { className: "kiss-row", style: { cursor: "pointer" } }, /* @__PURE__ */ h(
+        "input",
+        {
+          type: "checkbox",
+          className: "kiss-checkbox",
+          checked: learnPos,
+          onChange: (e) => setLearnPos(e.target.checked)
+        }
+      ), /* @__PURE__ */ h("span", null, "📏 Als Positiv-Regel für ähnliche Dateien merken")), currentParent && /* @__PURE__ */ h("label", { className: "kiss-row", style: { cursor: "pointer" } }, /* @__PURE__ */ h(
+        "input",
+        {
+          type: "checkbox",
+          className: "kiss-checkbox",
+          checked: learnNeg,
+          onChange: (e) => setLearnNeg(e.target.checked)
+        }
+      ), /* @__PURE__ */ h("span", null, "🚫 Nie wieder diesen Dateityp nach „", currentParent, "“ vorschlagen"))), /* @__PURE__ */ h(
+        "button",
+        {
+          type: "button",
+          className: "kiss-btn kiss-btn-xs kiss-btn-success",
+          disabled: saving,
+          onClick: handleSave
+        },
+        saving ? "Speichere…" : "💾 Korrigieren & dazulernen"
+      ))
+    );
   }
   var INSPECTABLE_EXTS = /* @__PURE__ */ new Set([
     ".jpg",
@@ -799,10 +1176,12 @@
     onSetCustomTarget,
     onInspectMedia,
     inspectingMedia,
-    activeModels
+    activeModels,
+    onSubmitFeedback
   }) {
     const [tierFilter, setTierFilter] = useState("all");
     const [searchQuery, setSearchQuery] = useState("");
+    const [editingFeedbackId, setEditingFeedbackId] = useState(null);
     const [expandedGroups, setExpandedGroups] = useState(() => {
       const initial = {};
       (manifest.groups || []).forEach((g) => {
@@ -899,7 +1278,16 @@
             onChange: (e) => onToggleFile(act.action_id, e.target.checked),
             "aria-label": `${act.file_name} in Sortierung aufnehmen`
           }
-        ), /* @__PURE__ */ h("strong", { style: { fontSize: "0.88rem" } }, act.file_name), /* @__PURE__ */ h("span", { style: { fontSize: "0.76rem", color: "#94a3b8" } }, "(", formatBytes(act.size_bytes), ")"), tierBadge(act.tier, act.confidence), (act.badges || []).map((b, idx) => renderActionBadge(b, idx))), /* @__PURE__ */ h("div", { className: "kiss-row" }, !act.is_structure_fix && /* @__PURE__ */ h(
+        ), /* @__PURE__ */ h("strong", { style: { fontSize: "0.88rem" } }, act.file_name), /* @__PURE__ */ h("span", { style: { fontSize: "0.76rem", color: "#94a3b8" } }, "(", formatBytes(act.size_bytes), ")"), tierBadge(act.tier, act.confidence), (act.badges || []).map((b, idx) => renderActionBadge(b, idx))), /* @__PURE__ */ h("div", { className: "kiss-row" }, onSubmitFeedback && !act.is_structure_fix && /* @__PURE__ */ h(
+          "button",
+          {
+            type: "button",
+            className: "kiss-btn kiss-btn-warning kiss-btn-xs",
+            onClick: () => setEditingFeedbackId((prev) => prev === act.action_id ? null : act.action_id),
+            title: "Vorschlag oder Label als falsch melden und dauerhafte Regel lernen"
+          },
+          "👎 Falsch / Korrigieren"
+        ), !act.is_structure_fix && /* @__PURE__ */ h(
           "button",
           {
             type: "button",
@@ -908,7 +1296,15 @@
             title: "Datei dauerhaft im Top-Ordner belassen und nie mehr vorschlagen"
           },
           "📌 Im Top-Ordner pinnen"
-        ), /* @__PURE__ */ h(CopyPathButton, { path: act.source_host_path, label: "📋 Quelle" }), /* @__PURE__ */ h(CopyPathButton, { path: act.target_host_path, label: "📋 Ziel" }))), /* @__PURE__ */ h("div", { className: "kiss-diff-box" }, /* @__PURE__ */ h("div", { className: "kiss-diff-line" }, /* @__PURE__ */ h("span", { className: "kiss-diff-label" }, "Von:"), /* @__PURE__ */ h("span", { className: "kiss-path kiss-path-muted" }, act.source_host_path)), /* @__PURE__ */ h("div", { className: "kiss-diff-line" }, /* @__PURE__ */ h("span", { className: "kiss-diff-label" }, "Nach:"), renderHighlightedTarget(act.source_host_path, act.target_host_path)), /* @__PURE__ */ h("div", { style: { fontSize: "0.78rem", color: "#cbd5e1", marginTop: "0.15rem" } }, /* @__PURE__ */ h("strong", null, "Grund:"), " ", act.reason_de)));
+        ), /* @__PURE__ */ h(CopyPathButton, { path: act.source_host_path, label: "📋 Quelle" }), /* @__PURE__ */ h(CopyPathButton, { path: act.target_host_path, label: "📋 Ziel" }))), /* @__PURE__ */ h("div", { className: "kiss-diff-box" }, /* @__PURE__ */ h("div", { className: "kiss-diff-line" }, /* @__PURE__ */ h("span", { className: "kiss-diff-label" }, "Von:"), /* @__PURE__ */ h("span", { className: "kiss-path kiss-path-muted" }, act.source_host_path)), /* @__PURE__ */ h("div", { className: "kiss-diff-line" }, /* @__PURE__ */ h("span", { className: "kiss-diff-label" }, "Nach:"), renderHighlightedTarget(act.source_host_path, act.target_host_path)), act.dossier && act.dossier.summary_de && /* @__PURE__ */ h("div", { style: { fontSize: "0.78rem", color: "#93c5fd", marginTop: "0.15rem" } }, /* @__PURE__ */ h("strong", null, "🔬 Datei-Inhalt:"), " ", act.dossier.summary_de, act.dossier.archive_members_preview && act.dossier.archive_members_preview.length > 0 ? ` (Archiv-Inhalt: ${act.dossier.archive_members_preview.slice(0, 4).join(", ")})` : ""), /* @__PURE__ */ h("div", { style: { fontSize: "0.78rem", color: "#cbd5e1", marginTop: "0.15rem" } }, /* @__PURE__ */ h("strong", null, "Grund:"), " ", act.reason_de)), editingFeedbackId === act.action_id && onSubmitFeedback && /* @__PURE__ */ h(
+          InlineFeedbackEditor,
+          {
+            act,
+            availableTargets: manifest.available_target_dirs,
+            onSubmitFeedback,
+            onCancel: () => setEditingFeedbackId(null)
+          }
+        ));
       })));
     }), filteredUnclear.length > 0 && /* @__PURE__ */ h("div", { className: "kiss-group", style: { borderColor: "#64748b" } }, /* @__PURE__ */ h("div", { className: "kiss-group-header", onClick: () => toggleExpand("__unclear__") }, /* @__PURE__ */ h("div", { className: "kiss-group-left" }, /* @__PURE__ */ h("span", { style: { fontWeight: 700, color: "#94a3b8" } }, expandedGroups.__unclear__ !== false ? "▾" : "▸"), /* @__PURE__ */ h("div", null, /* @__PURE__ */ h("strong", { style: { fontSize: "0.88rem" } }, "❓ Unklare Dateien — bleiben standardmäßig unberührt (", filteredUnclear.length, ")"), /* @__PURE__ */ h("div", { style: { fontSize: "0.78rem", color: "#94a3b8" } }, "Kein blindes Raten aus Dateinamen. Du kannst Medieninhalte optional per Hermes-Profil-KI prüfen oder manuell zuweisen."))), onInspectMedia && filteredUnclear.some(isInspectableMediaFile) && /* @__PURE__ */ h(
       "button",
@@ -967,6 +1363,15 @@
         },
         /* @__PURE__ */ h("option", { value: "" }, "— Zielordner manuell zuweisen (optional) —"),
         (manifest.available_target_dirs || []).map((dir) => /* @__PURE__ */ h("option", { key: dir, value: dir }, dir))
+      ), onSubmitFeedback && /* @__PURE__ */ h(
+        "button",
+        {
+          type: "button",
+          className: "kiss-btn kiss-btn-warning kiss-btn-xs",
+          onClick: () => setEditingFeedbackId((prev) => prev === act.action_id ? null : act.action_id),
+          title: "Richtige Zuordnung & Regel dauerhaft beibringen"
+        },
+        "✏️ Regel beibringen"
       ), /* @__PURE__ */ h(
         "button",
         {
@@ -975,7 +1380,15 @@
           onClick: () => onPinFile(act.source_host_path)
         },
         "📌 Pinnen"
-      ))), /* @__PURE__ */ h("div", { className: "kiss-diff-box", style: { borderLeftColor: "#64748b" } }, /* @__PURE__ */ h("div", { className: "kiss-diff-line" }, /* @__PURE__ */ h("span", { className: "kiss-diff-label" }, "Pfad:"), /* @__PURE__ */ h("span", { className: "kiss-path" }, act.source_host_path)), chosenTarget && /* @__PURE__ */ h("div", { className: "kiss-diff-line" }, /* @__PURE__ */ h("span", { className: "kiss-diff-label" }, "Neu:"), /* @__PURE__ */ h("span", { className: "kiss-path kiss-path-added" }, chosenTarget.replace(/\/$/, ""), "/", act.file_name)), /* @__PURE__ */ h("div", { style: { fontSize: "0.78rem", color: "#94a3b8" } }, act.reason_de)));
+      ))), /* @__PURE__ */ h("div", { className: "kiss-diff-box", style: { borderLeftColor: "#64748b" } }, /* @__PURE__ */ h("div", { className: "kiss-diff-line" }, /* @__PURE__ */ h("span", { className: "kiss-diff-label" }, "Pfad:"), /* @__PURE__ */ h("span", { className: "kiss-path" }, act.source_host_path)), chosenTarget && /* @__PURE__ */ h("div", { className: "kiss-diff-line" }, /* @__PURE__ */ h("span", { className: "kiss-diff-label" }, "Neu:"), /* @__PURE__ */ h("span", { className: "kiss-path kiss-path-added" }, chosenTarget.replace(/\/$/, ""), "/", act.file_name)), act.dossier && act.dossier.summary_de && /* @__PURE__ */ h("div", { style: { fontSize: "0.78rem", color: "#93c5fd" } }, /* @__PURE__ */ h("strong", null, "🔬 Datei-Inhalt:"), " ", act.dossier.summary_de), /* @__PURE__ */ h("div", { style: { fontSize: "0.78rem", color: "#94a3b8" } }, act.reason_de)), editingFeedbackId === act.action_id && onSubmitFeedback && /* @__PURE__ */ h(
+        InlineFeedbackEditor,
+        {
+          act,
+          availableTargets: manifest.available_target_dirs,
+          onSubmitFeedback,
+          onCancel: () => setEditingFeedbackId(null)
+        }
+      ));
     }))));
   }
 
@@ -1033,9 +1446,14 @@
   function OrganizerView({ onNotice }) {
     const [mounts, setMounts] = useState([]);
     const [systemMap, setSystemMap] = useState(null);
+    const [intentAudit, setIntentAudit] = useState(null);
+    const [analyzerStatus, setAnalyzerStatus] = useState(null);
+    const [learningOverview, setLearningOverview] = useState(null);
+    const [busyAnalyzer, setBusyAnalyzer] = useState(false);
     const [loadingConcept, setLoadingConcept] = useState(false);
     const [hostPath, setHostPath] = useState("");
     const [granularity, setGranularity] = useState("stage_2_fine");
+    const [gtdFilter, setGtdFilter] = useState("all");
     const [loading, setLoading] = useState(false);
     const [inspectingMedia, setInspectingMedia] = useState(false);
     const [executing, setExecuting] = useState(false);
@@ -1051,15 +1469,22 @@
     const loadSystemConcept = useCallback(async () => {
       setLoadingConcept(true);
       try {
-        const res = await apiCall("/organizer/system-concept");
-        if (res && res.system_map) {
-          setSystemMap(res.system_map);
-          const drives = res.system_map.drives || [];
+        const [auditRes, learnRes, anRes] = await Promise.all([
+          apiCall("/organizer/intent-audit"),
+          apiCall("/organizer/learning").catch(() => null),
+          apiCall("/organizer/analyzer/status").catch(() => null)
+        ]);
+        if (auditRes && auditRes.system_map) {
+          setSystemMap(auditRes.system_map);
+          const drives = auditRes.system_map.drives || [];
           if (!hostPath && drives.length > 0) {
             const firstDump = drives.find((d) => d.role === "dumpzone");
             setHostPath((firstDump || drives[0]).host_path);
           }
         }
+        if (auditRes && auditRes.intent_audit) setIntentAudit(auditRes.intent_audit);
+        if (learnRes && learnRes.ok) setLearningOverview(learnRes);
+        if (anRes && anRes.analyzer) setAnalyzerStatus(anRes.analyzer);
       } catch (err) {
         onNotice(`Systemkonzept konnte nicht geladen werden: ${err.message}`, true);
       } finally {
@@ -1075,6 +1500,17 @@
       }).catch(() => {
       });
     }, []);
+    useEffect(() => {
+      if (!analyzerStatus || analyzerStatus.state !== "running") return void 0;
+      const qs = hostPath ? `?host_path=${encodeURIComponent(hostPath)}` : "";
+      const timer = setInterval(() => {
+        apiCall(`/organizer/analyzer/status${qs}`).then((res) => {
+          if (res && res.analyzer) setAnalyzerStatus(res.analyzer);
+        }).catch(() => {
+        });
+      }, 6e3);
+      return () => clearInterval(timer);
+    }, [analyzerStatus && analyzerStatus.state, hostPath]);
     const loadBatches = useCallback(async (pathToLoad) => {
       try {
         const qs = pathToLoad ? `?root_host_path=${encodeURIComponent(pathToLoad)}` : "";
@@ -1086,12 +1522,23 @@
     }, []);
     const applyManifestResponse = useCallback(
       async (res) => {
+        if (res.system_map) setSystemMap(res.system_map);
+        if (res.intent_audit) setIntentAudit(res.intent_audit);
+        if (res.analyzer_status) setAnalyzerStatus(res.analyzer_status);
+        if (res.learning_overview) setLearningOverview(res.learning_overview);
+        if (res.gate_blocked) {
+          setManifest(null);
+          onNotice(
+            "🔒 Gate 1: Bitte kläre zuerst die offenen Struktur-/Intent-Fragen oben (oder schalte mit Standard-Annahmen frei), bevor sortiert wird.",
+            true
+          );
+          return;
+        }
         const m = res.manifest;
         if (!m) return;
         setManifest(m);
         setMarkdownExport(res.markdown || "");
         setTrustRecord(res.trust_record || null);
-        if (res.system_map) setSystemMap(res.system_map);
         setCustomTargets({});
         const defaults = /* @__PURE__ */ new Set();
         (m.groups || []).forEach((g) => {
@@ -1102,16 +1549,17 @@
         setSelectedIds(defaults);
         await loadBatches(m.root_host_path);
       },
-      [loadBatches]
+      [loadBatches, onNotice]
     );
     const evaluatePath = useCallback(
-      async (targetPath, fixKeys = [], granOverride = null) => {
+      async (targetPath, fixKeys = [], granOverride = null, gtdOverride = null) => {
         const clean = (targetPath || "").trim();
         if (!clean) {
           onNotice("Bitte zuerst einen Host-Ordnerpfad auswählen oder eingeben.", true);
           return;
         }
         const activeGran = granOverride || granularity;
+        const activeGtd = gtdOverride !== null ? gtdOverride : gtdFilter;
         setLoading(true);
         try {
           const res = await apiCall("/organizer/evaluate", {
@@ -1119,7 +1567,9 @@
             body: JSON.stringify({
               host_path: clean,
               apply_logic_fixes: fixKeys,
-              granularity: activeGran
+              granularity: activeGran,
+              require_intent_gate: true,
+              gtd_filter: activeGtd === "all" ? null : activeGtd
             })
           });
           await applyManifestResponse(res);
@@ -1129,8 +1579,98 @@
           setLoading(false);
         }
       },
-      [applyManifestResponse, granularity, onNotice]
+      [applyManifestResponse, granularity, gtdFilter, onNotice]
     );
+    const handleAnswerIntentQuestion = async (questionId, chosenOptionId, userNoteDe = "") => {
+      try {
+        const res = await apiCall("/organizer/intent-audit/answer", {
+          method: "POST",
+          body: JSON.stringify({
+            question_id: questionId,
+            chosen_option_id: chosenOptionId,
+            user_note_de: userNoteDe
+          })
+        });
+        if (res && res.intent_audit) setIntentAudit(res.intent_audit);
+        onNotice("✅ Ordner-Intent gespeichert.");
+      } catch (err) {
+        onNotice(`Antwort konnte nicht gespeichert werden: ${err.message}`, true);
+      }
+    };
+    const handleToggleUnlockGate = async (unlocked) => {
+      try {
+        const res = await apiCall("/organizer/intent-audit/unlock", {
+          method: "POST",
+          body: JSON.stringify({ unlocked })
+        });
+        if (res && res.intent_audit) setIntentAudit(res.intent_audit);
+        onNotice(
+          unlocked ? "✅ Sortier-Gate mit abgeleiteten Standard-Intents freigeschaltet." : "🔒 Strenges Struktur-Gate wieder aktiviert."
+        );
+      } catch (err) {
+        onNotice(`Gate-Fehler: ${err.message}`, true);
+      }
+    };
+    const handleControlAnalyzer = async (action, targetHp = null, writeXattr = null) => {
+      setBusyAnalyzer(true);
+      try {
+        const payload = { action, host_path: targetHp || hostPath || null };
+        if (writeXattr !== null) payload.write_xattr = Boolean(writeXattr);
+        const res = await apiCall("/organizer/analyzer/control", {
+          method: "POST",
+          body: JSON.stringify(payload)
+        });
+        if (res && res.analyzer) setAnalyzerStatus(res.analyzer);
+        if (action === "analyze_now" && (targetHp || hostPath) && manifest) {
+          await evaluatePath(manifest.root_host_path, appliedFixKeys, granularity, gtdFilter);
+        }
+      } catch (err) {
+        onNotice(`Hintergrund-Analyzer Fehler: ${err.message}`, true);
+      } finally {
+        setBusyAnalyzer(false);
+      }
+    };
+    const handleSubmitFeedback = async (feedbackPayload) => {
+      try {
+        const res = await apiCall("/organizer/feedback", {
+          method: "POST",
+          body: JSON.stringify({
+            manifest_id: manifest ? manifest.manifest_id : null,
+            ...feedbackPayload
+          })
+        });
+        if (res && res.learning_overview) setLearningOverview(res.learning_overview);
+        if (res && res.manifest) {
+          await applyManifestResponse({
+            manifest: res.manifest,
+            markdown: res.markdown,
+            learning_overview: res.learning_overview
+          });
+        }
+        const createdCnt = (res.created_rules || []).length;
+        onNotice(`🧠 Korrektur gelernt (${createdCnt} Regel(n) angelegt) — Sortierplan wurde sofort aktualisiert.`);
+      } catch (err) {
+        onNotice(`Feedback-Fehler: ${err.message}`, true);
+      }
+    };
+    const handleDeleteLearnedRule = async (ruleId) => {
+      try {
+        const res = await apiCall(`/organizer/learning/rule/${encodeURIComponent(ruleId)}`, { method: "DELETE" });
+        if (res && res.learning_overview) setLearningOverview(res.learning_overview);
+        onNotice("Gelernte Regel gelöscht.");
+        if (manifest) await evaluatePath(manifest.root_host_path, appliedFixKeys, granularity, gtdFilter);
+      } catch (err) {
+        onNotice(`Löschen fehlgeschlagen: ${err.message}`, true);
+      }
+    };
+    const handleDeleteFeedbackEvent = async (feedbackId) => {
+      try {
+        const res = await apiCall(`/organizer/learning/feedback/${encodeURIComponent(feedbackId)}`, { method: "DELETE" });
+        if (res && res.learning_overview) setLearningOverview(res.learning_overview);
+      } catch (err) {
+        onNotice(`Löschen fehlgeschlagen: ${err.message}`, true);
+      }
+    };
     const handleChangeDriveRole = async (driveHostPath, newRole) => {
       try {
         const res = await apiCall("/organizer/drive-role", {
@@ -1363,8 +1903,35 @@
         onSelectDrive: (drvPath) => {
           setHostPath(drvPath);
           setAppliedFixKeys([]);
-          evaluatePath(drvPath, [], granularity);
+          evaluatePath(drvPath, [], granularity, gtdFilter);
         }
+      }
+    ), /* @__PURE__ */ h(
+      StructureIntentGatePanel,
+      {
+        intentAudit,
+        onAnswerQuestion: handleAnswerIntentQuestion,
+        onToggleUnlockGate: handleToggleUnlockGate
+      }
+    ), /* @__PURE__ */ h(
+      BackgroundAnalyzerBar,
+      {
+        analyzerStatus,
+        hostPath,
+        gtdFilter,
+        onChangeGtdFilter: (nextGtd) => {
+          setGtdFilter(nextGtd);
+          if (manifest) evaluatePath(manifest.root_host_path, appliedFixKeys, granularity, nextGtd);
+        },
+        onControlAnalyzer: handleControlAnalyzer,
+        busyControl: busyAnalyzer
+      }
+    ), /* @__PURE__ */ h(
+      LearningMemoryPanel,
+      {
+        learningOverview,
+        onDeleteRule: handleDeleteLearnedRule,
+        onDeleteFeedback: handleDeleteFeedbackEvent
       }
     ), /* @__PURE__ */ h("section", { className: "kiss-card", "aria-label": "Arbeitsordner und Modus wählen" }, /* @__PURE__ */ h("div", { className: "kiss-section-label" }, "2 · Arbeitsordner (Host-Pfad), Sortier-Stufe & Modus wählen"), dumpzoneDrives.length > 0 && /* @__PURE__ */ h("div", { className: "kiss-row" }, /* @__PURE__ */ h("span", { style: { fontSize: "0.74rem", fontWeight: 700, color: "#fde047" } }, "📥 Eingangs-Dumpzones leeren:"), dumpzoneDrives.map((d) => /* @__PURE__ */ h(
       "button",
@@ -1498,7 +2065,8 @@
         onSetCustomTarget: (aid, dir) => setCustomTargets((prev) => ({ ...prev, [aid]: dir })),
         onInspectMedia: handleInspectMedia,
         inspectingMedia,
-        activeModels
+        activeModels,
+        onSubmitFeedback: handleSubmitFeedback
       }
     ), (manifest || batches.length > 0) && /* @__PURE__ */ h(
       RunEvaluationBar,

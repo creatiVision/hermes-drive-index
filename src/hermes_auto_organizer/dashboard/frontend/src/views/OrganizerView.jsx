@@ -9,6 +9,9 @@
 
 import { h, Fragment, useState, useEffect, useCallback, useMemo, apiCall, formatBytes } from "../sdk.js";
 import { GlobalConceptPanel } from "../components/GlobalConceptPanel.jsx";
+import { StructureIntentGatePanel } from "../components/StructureIntentGatePanel.jsx";
+import { BackgroundAnalyzerBar } from "../components/BackgroundAnalyzerBar.jsx";
+import { LearningMemoryPanel } from "../components/LearningMemoryPanel.jsx";
 import { DriveConceptCard } from "../components/DriveConceptCard.jsx";
 import { LogicCheckBanner } from "../components/LogicCheckBanner.jsx";
 import { ExpandablePlanTree } from "../components/ExpandablePlanTree.jsx";
@@ -17,9 +20,15 @@ import { RunEvaluationBar } from "../components/RunEvaluationBar.jsx";
 export function OrganizerView({ onNotice }) {
   const [mounts, setMounts] = useState([]);
   const [systemMap, setSystemMap] = useState(null);
+  const [intentAudit, setIntentAudit] = useState(null);
+  const [analyzerStatus, setAnalyzerStatus] = useState(null);
+  const [learningOverview, setLearningOverview] = useState(null);
+  const [busyAnalyzer, setBusyAnalyzer] = useState(false);
+
   const [loadingConcept, setLoadingConcept] = useState(false);
   const [hostPath, setHostPath] = useState("");
   const [granularity, setGranularity] = useState("stage_2_fine");
+  const [gtdFilter, setGtdFilter] = useState("all");
   const [loading, setLoading] = useState(false);
   const [inspectingMedia, setInspectingMedia] = useState(false);
   const [executing, setExecuting] = useState(false);
@@ -38,15 +47,22 @@ export function OrganizerView({ onNotice }) {
   const loadSystemConcept = useCallback(async () => {
     setLoadingConcept(true);
     try {
-      const res = await apiCall("/organizer/system-concept");
-      if (res && res.system_map) {
-        setSystemMap(res.system_map);
-        const drives = res.system_map.drives || [];
+      const [auditRes, learnRes, anRes] = await Promise.all([
+        apiCall("/organizer/intent-audit"),
+        apiCall("/organizer/learning").catch(() => null),
+        apiCall("/organizer/analyzer/status").catch(() => null),
+      ]);
+      if (auditRes && auditRes.system_map) {
+        setSystemMap(auditRes.system_map);
+        const drives = auditRes.system_map.drives || [];
         if (!hostPath && drives.length > 0) {
           const firstDump = drives.find((d) => d.role === "dumpzone");
           setHostPath((firstDump || drives[0]).host_path);
         }
       }
+      if (auditRes && auditRes.intent_audit) setIntentAudit(auditRes.intent_audit);
+      if (learnRes && learnRes.ok) setLearningOverview(learnRes);
+      if (anRes && anRes.analyzer) setAnalyzerStatus(anRes.analyzer);
     } catch (err) {
       onNotice(`Systemkonzept konnte nicht geladen werden: ${err.message}`, true);
     } finally {
@@ -54,7 +70,7 @@ export function OrganizerView({ onNotice }) {
     }
   }, [hostPath, onNotice]);
 
-  // Load holistic dynamic system map + real mounted drives on mount (Zero hardcoded paths!)
+  // Load holistic dynamic system map + Gate-1 intent audit + learning state on mount
   useEffect(() => {
     loadSystemConcept();
     apiCall("/system/overview")
@@ -65,6 +81,20 @@ export function OrganizerView({ onNotice }) {
       })
       .catch(() => {});
   }, []);
+
+  // Gentle 6s status poll while background FileDossier analyzer is actively running
+  useEffect(() => {
+    if (!analyzerStatus || analyzerStatus.state !== "running") return undefined;
+    const qs = hostPath ? `?host_path=${encodeURIComponent(hostPath)}` : "";
+    const timer = setInterval(() => {
+      apiCall(`/organizer/analyzer/status${qs}`)
+        .then((res) => {
+          if (res && res.analyzer) setAnalyzerStatus(res.analyzer);
+        })
+        .catch(() => {});
+    }, 6000);
+    return () => clearInterval(timer);
+  }, [analyzerStatus && analyzerStatus.state, hostPath]);
 
   const loadBatches = useCallback(async (pathToLoad) => {
     try {
@@ -78,12 +108,25 @@ export function OrganizerView({ onNotice }) {
 
   const applyManifestResponse = useCallback(
     async (res) => {
+      if (res.system_map) setSystemMap(res.system_map);
+      if (res.intent_audit) setIntentAudit(res.intent_audit);
+      if (res.analyzer_status) setAnalyzerStatus(res.analyzer_status);
+      if (res.learning_overview) setLearningOverview(res.learning_overview);
+
+      if (res.gate_blocked) {
+        setManifest(null);
+        onNotice(
+          "🔒 Gate 1: Bitte kläre zuerst die offenen Struktur-/Intent-Fragen oben (oder schalte mit Standard-Annahmen frei), bevor sortiert wird.",
+          true
+        );
+        return;
+      }
+
       const m = res.manifest;
       if (!m) return;
       setManifest(m);
       setMarkdownExport(res.markdown || "");
       setTrustRecord(res.trust_record || null);
-      if (res.system_map) setSystemMap(res.system_map);
       setCustomTargets({});
 
       // Initialize per-file checkboxes from default selection (Unclear = false!)
@@ -96,17 +139,18 @@ export function OrganizerView({ onNotice }) {
       setSelectedIds(defaults);
       await loadBatches(m.root_host_path);
     },
-    [loadBatches]
+    [loadBatches, onNotice]
   );
 
   const evaluatePath = useCallback(
-    async (targetPath, fixKeys = [], granOverride = null) => {
+    async (targetPath, fixKeys = [], granOverride = null, gtdOverride = null) => {
       const clean = (targetPath || "").trim();
       if (!clean) {
         onNotice("Bitte zuerst einen Host-Ordnerpfad auswählen oder eingeben.", true);
         return;
       }
       const activeGran = granOverride || granularity;
+      const activeGtd = gtdOverride !== null ? gtdOverride : gtdFilter;
       setLoading(true);
       try {
         const res = await apiCall("/organizer/evaluate", {
@@ -115,6 +159,8 @@ export function OrganizerView({ onNotice }) {
             host_path: clean,
             apply_logic_fixes: fixKeys,
             granularity: activeGran,
+            require_intent_gate: true,
+            gtd_filter: activeGtd === "all" ? null : activeGtd,
           }),
         });
         await applyManifestResponse(res);
@@ -124,8 +170,106 @@ export function OrganizerView({ onNotice }) {
         setLoading(false);
       }
     },
-    [applyManifestResponse, granularity, onNotice]
+    [applyManifestResponse, granularity, gtdFilter, onNotice]
   );
+
+  const handleAnswerIntentQuestion = async (questionId, chosenOptionId, userNoteDe = "") => {
+    try {
+      const res = await apiCall("/organizer/intent-audit/answer", {
+        method: "POST",
+        body: JSON.stringify({
+          question_id: questionId,
+          chosen_option_id: chosenOptionId,
+          user_note_de: userNoteDe,
+        }),
+      });
+      if (res && res.intent_audit) setIntentAudit(res.intent_audit);
+      onNotice("✅ Ordner-Intent gespeichert.");
+    } catch (err) {
+      onNotice(`Antwort konnte nicht gespeichert werden: ${err.message}`, true);
+    }
+  };
+
+  const handleToggleUnlockGate = async (unlocked) => {
+    try {
+      const res = await apiCall("/organizer/intent-audit/unlock", {
+        method: "POST",
+        body: JSON.stringify({ unlocked }),
+      });
+      if (res && res.intent_audit) setIntentAudit(res.intent_audit);
+      onNotice(
+        unlocked
+          ? "✅ Sortier-Gate mit abgeleiteten Standard-Intents freigeschaltet."
+          : "🔒 Strenges Struktur-Gate wieder aktiviert."
+      );
+    } catch (err) {
+      onNotice(`Gate-Fehler: ${err.message}`, true);
+    }
+  };
+
+  const handleControlAnalyzer = async (action, targetHp = null, writeXattr = null) => {
+    setBusyAnalyzer(true);
+    try {
+      const payload = { action, host_path: targetHp || hostPath || null };
+      if (writeXattr !== null) payload.write_xattr = Boolean(writeXattr);
+      const res = await apiCall("/organizer/analyzer/control", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      if (res && res.analyzer) setAnalyzerStatus(res.analyzer);
+      if (action === "analyze_now" && (targetHp || hostPath) && manifest) {
+        await evaluatePath(manifest.root_host_path, appliedFixKeys, granularity, gtdFilter);
+      }
+    } catch (err) {
+      onNotice(`Hintergrund-Analyzer Fehler: ${err.message}`, true);
+    } finally {
+      setBusyAnalyzer(false);
+    }
+  };
+
+  const handleSubmitFeedback = async (feedbackPayload) => {
+    try {
+      const res = await apiCall("/organizer/feedback", {
+        method: "POST",
+        body: JSON.stringify({
+          manifest_id: manifest ? manifest.manifest_id : null,
+          ...feedbackPayload,
+        }),
+      });
+      if (res && res.learning_overview) setLearningOverview(res.learning_overview);
+      if (res && res.manifest) {
+        await applyManifestResponse({
+          manifest: res.manifest,
+          markdown: res.markdown,
+          learning_overview: res.learning_overview,
+        });
+      }
+      const createdCnt = (res.created_rules || []).length;
+      onNotice(`🧠 Korrektur gelernt (${createdCnt} Regel(n) angelegt) — Sortierplan wurde sofort aktualisiert.`);
+    } catch (err) {
+      onNotice(`Feedback-Fehler: ${err.message}`, true);
+    }
+  };
+
+  const handleDeleteLearnedRule = async (ruleId) => {
+    try {
+      const res = await apiCall(`/organizer/learning/rule/${encodeURIComponent(ruleId)}`, { method: "DELETE" });
+      if (res && res.learning_overview) setLearningOverview(res.learning_overview);
+      onNotice("Gelernte Regel gelöscht.");
+      if (manifest) await evaluatePath(manifest.root_host_path, appliedFixKeys, granularity, gtdFilter);
+    } catch (err) {
+      onNotice(`Löschen fehlgeschlagen: ${err.message}`, true);
+    }
+  };
+
+  const handleDeleteFeedbackEvent = async (feedbackId) => {
+    try {
+      const res = await apiCall(`/organizer/learning/feedback/${encodeURIComponent(feedbackId)}`, { method: "DELETE" });
+      if (res && res.learning_overview) setLearningOverview(res.learning_overview);
+    } catch (err) {
+      onNotice(`Löschen fehlgeschlagen: ${err.message}`, true);
+    }
+  };
 
   const handleChangeDriveRole = async (driveHostPath, newRole) => {
     try {
@@ -381,8 +525,35 @@ export function OrganizerView({ onNotice }) {
         onSelectDrive={(drvPath) => {
           setHostPath(drvPath);
           setAppliedFixKeys([]);
-          evaluatePath(drvPath, [], granularity);
+          evaluatePath(drvPath, [], granularity, gtdFilter);
         }}
+      />
+
+      {/* GATE 1: Question Existing Structure & Clarify User Intent BEFORE Sorting */}
+      <StructureIntentGatePanel
+        intentAudit={intentAudit}
+        onAnswerQuestion={handleAnswerIntentQuestion}
+        onToggleUnlockGate={handleToggleUnlockGate}
+      />
+
+      {/* PARALLEL BACKGROUND PROCESS: Understand-First FileDossier & GTD Pre-Labeling */}
+      <BackgroundAnalyzerBar
+        analyzerStatus={analyzerStatus}
+        hostPath={hostPath}
+        gtdFilter={gtdFilter}
+        onChangeGtdFilter={(nextGtd) => {
+          setGtdFilter(nextGtd);
+          if (manifest) evaluatePath(manifest.root_host_path, appliedFixKeys, granularity, nextGtd);
+        }}
+        onControlAnalyzer={handleControlAnalyzer}
+        busyControl={busyAnalyzer}
+      />
+
+      {/* CONTINUOUS LEARNING MEMORY: Transparent Rules, Blocks & Feedback */}
+      <LearningMemoryPanel
+        learningOverview={learningOverview}
+        onDeleteRule={handleDeleteLearnedRule}
+        onDeleteFeedback={handleDeleteFeedbackEvent}
       />
 
       {/* ZONE 1: Folder Picker, 2-Stage Granularity Cascade & 1-Switch Control */}
@@ -561,6 +732,7 @@ export function OrganizerView({ onNotice }) {
           onInspectMedia={handleInspectMedia}
           inspectingMedia={inspectingMedia}
           activeModels={activeModels}
+          onSubmitFeedback={handleSubmitFeedback}
         />
       )}
 

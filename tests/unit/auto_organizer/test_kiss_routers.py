@@ -270,3 +270,113 @@ def test_organizer_v2_system_concept_drive_role_granularity_and_inspect_media(tm
         coarse_actions = [a for g in ev_coarse.json()["manifest"]["groups"] for a in g["actions"]]
         assert len(coarse_actions) == 1
         assert coarse_actions[0]["target_host_path"] == str(work / "Finanzen" / cryptic_img.name)
+
+
+def test_organizer_v3_intent_gate_analyzer_and_feedback_endpoints(tmp_path: Path):
+    from hermes_auto_organizer.application.use_cases.background_file_analyzer import BackgroundFileAnalyzer
+    from hermes_auto_organizer.application.use_cases.learning_service import LearningService
+    from hermes_auto_organizer.application.use_cases.structure_intent_service import StructureIntentService
+    from hermes_auto_organizer.application.use_cases.system_concept_service import SystemConceptService
+
+    dl = tmp_path / "Downloads"
+    work = tmp_path / "work-data"
+    priv = tmp_path / "privat-data"
+    docs = tmp_path / "Dokumente"
+    dl.mkdir()
+    (work / "001_cv-bookaccount").mkdir(parents=True)
+    (work / "001_cv-bookaccount" / "alt.pdf").write_bytes(b"%PDF-1.4")
+    (priv / "Familie").mkdir(parents=True)
+    (docs / "Sonstiges").mkdir(parents=True)
+    csv_f = dl / "openrouter_activity_2026-07-16.csv"
+    csv_f.write_text("id,cost_usd\n1,0.42\n", encoding="utf-8")
+
+    fake_scanner = MagicMock()
+    fake_scanner.get_syncthing_folders.return_value = []
+    fake_scanner.get_devices.return_value = []
+    mirror_svc = SyncMirrorService(
+        db_path=tmp_path / "mirror.db",
+        drive_index_db_path=tmp_path / "missing.db",
+        syncthing_scanner=fake_scanner,
+    )
+    roots = [
+        {"host_path": str(dl), "container_path": str(dl), "label": "Downloads", "is_writable": True, "xdg_key": "XDG_DOWNLOAD_DIR"},
+        {"host_path": str(work), "container_path": str(work), "label": "Work", "is_writable": True},
+        {"host_path": str(priv), "container_path": str(priv), "label": "Privat", "is_writable": True},
+        {"host_path": str(docs), "container_path": str(docs), "label": "Dokumente", "is_writable": True},
+    ]
+    db_p = tmp_path / "v3.db"
+    concept_svc = SystemConceptService(db_path=db_p, sync_mirror_service=mirror_svc, roots_provider=lambda: roots)
+    intent_svc = StructureIntentService(db_path=db_p)
+    learn_svc = LearningService(db_path=db_p)
+    fake_client = MagicMock()
+    fake_client.classify_file_dossiers_batch.return_value = {"ok": False, "error": "offline"}
+    bg = BackgroundFileAnalyzer(db_path=db_p, model_client=fake_client, system_map_provider=lambda: concept_svc.build_global_map())
+    org_svc = OrganizerSessionService(
+        db_path=db_p,
+        sync_mirror_service=mirror_svc,
+        system_concept_service=concept_svc,
+        structure_intent_service=intent_svc,
+        background_analyzer=bg,
+        learning_service=learn_svc,
+        enforce_container_mounts=False,
+    )
+
+    with patch("hermes_auto_organizer.dashboard.routers.organizer_router.get_organizer_session_service", return_value=org_svc):
+        # 1. GET /organizer/intent-audit -> blocking question on ambiguous 'Dokumente'
+        au = client.get("/api/plugins/auto-organizer/organizer/intent-audit")
+        assert au.status_code == 200
+        assert au.json()["intent_audit"]["is_ready_for_sorting"] is False
+
+        # 2. Evaluate with require_intent_gate=True -> gate_blocked=True
+        ev_blk = client.post(
+            "/api/plugins/auto-organizer/organizer/evaluate",
+            json={"host_path": str(dl), "require_intent_gate": True},
+        )
+        assert ev_blk.status_code == 200
+        assert ev_blk.json()["gate_blocked"] is True
+        bg.stop()
+
+        # 3. Unlock gate -> evaluate succeeds with local deterministic FileDossier!
+        unl = client.post("/api/plugins/auto-organizer/organizer/intent-audit/unlock", json={"unlocked": True})
+        assert unl.status_code == 200
+        assert unl.json()["intent_audit"]["is_ready_for_sorting"] is True
+
+        st = client.get(f"/api/plugins/auto-organizer/organizer/analyzer/status?host_path={dl}")
+        assert st.status_code == 200
+
+        ev_ok = client.post(
+            "/api/plugins/auto-organizer/organizer/evaluate",
+            json={"host_path": str(dl), "require_intent_gate": True},
+        )
+        assert ev_ok.status_code == 200
+        assert ev_ok.json()["gate_blocked"] is False
+        m = ev_ok.json()["manifest"]
+        all_acts = [a for g in m["groups"] for a in g["actions"]] + m["unclear_actions"]
+        assert len(all_acts) == 1
+        assert all_acts[0]["dossier"]["doc_kind"] == "data_export_csv"
+
+        # 4. Submit feedback -> creates rules -> GET /learning -> DELETE rule
+        fb = client.post(
+            "/api/plugins/auto-organizer/organizer/feedback",
+            json={
+                "manifest_id": m["manifest_id"],
+                "action_id": all_acts[0]["action_id"],
+                "wrong_target_host_path": str(docs),
+                "correct_target_host_path": str(work / "001_cv-bookaccount"),
+                "user_reason_de": "OpenRouter CSV gehört in Buchhaltung",
+                "learn_positive_rule": True,
+                "learn_negative_block": True,
+            },
+        )
+        assert fb.status_code == 200
+        rules = fb.json()["created_rules"]
+        assert len(rules) >= 1
+
+        lr = client.get("/api/plugins/auto-organizer/organizer/learning")
+        assert lr.status_code == 200
+        assert lr.json()["counts"]["total_rules"] >= 1
+
+        del_res = client.delete(f"/api/plugins/auto-organizer/organizer/learning/rule/{rules[0]['rule_id']}")
+        assert del_res.status_code == 200
+        assert del_res.json()["deleted"] is True
+        bg.stop()

@@ -335,7 +335,13 @@ class HermesProfileModelClient:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
 
-    def _call_chat(self, slot: HermesModelSlot, messages: list[dict[str, Any]]) -> dict[str, Any]:
+    def _call_chat(
+        self,
+        slot: HermesModelSlot,
+        messages: list[dict[str, Any]],
+        *,
+        max_tokens: int = 400,
+    ) -> dict[str, Any]:
         url = f"{slot.base_url}/chat/completions"
         headers = {
             "Content-Type": "application/json",
@@ -345,7 +351,7 @@ class HermesProfileModelClient:
             "model": slot.model,
             "messages": messages,
             "temperature": 0.1,
-            "max_tokens": 350,
+            "max_tokens": max_tokens,
         }
         resp = self._http_poster(url, headers, payload, slot.timeout_sec)
         choices = resp.get("choices") or []
@@ -373,11 +379,15 @@ class HermesProfileModelClient:
             {
                 "type": "text",
                 "text": (
-                    f"Analysiere diese Datei ('{filename_hint}') für die Dateisortierung.\n"
+                    f"Analysiere diese Datei ('{filename_hint}') inhaltlich (GTD + Facetten).\n"
                     f"{system_map_text}\n\n"
                     "Antworte AUSSCHLIESSLICH als JSON-Objekt mit diesen Feldern:\n"
                     '{"summary_de": "Kurze deutsche Beschreibung was zu sehen/lesen ist", '
                     '"detected_text": "wichtige erkannte Begriffe/Daten", '
+                    '"gtd_state": "actionable|project_support|reference|someday|trash_candidate", '
+                    '"sphere": "business|private|it_system|media", '
+                    '"doc_kind": "photo_graphic|invoice_receipt|tax_authority|contract_legal|document_notes|video_media", '
+                    '"entity_tag": "@ProjektOderAbsender", '
                     '"keywords": ["max", "6", "stichworte"], '
                     '"suggested_target_host_path": "exakter existierender Host-Pfad aus der Liste oben oder leer wenn unklar", '
                     '"confidence": 0.0}'
@@ -414,10 +424,14 @@ class HermesProfileModelClient:
             {
                 "type": "text",
                 "text": (
-                    f"Höre in diesen Audio-Ausschnitt der Datei '{filename_hint}' hinein (Musik, Podcast, Hörbuch, Sprachnotiz, Meeting?).\n"
+                    f"Höre in diesen Audio-Ausschnitt der Datei '{filename_hint}' hinein (Musik, Podcast, Sprachnotiz, Meeting?).\n"
                     f"{system_map_text}\n\n"
                     "Antworte AUSSCHLIESSLICH als JSON-Objekt:\n"
                     '{"summary_de": "Kurze deutsche Inhaltsbeschreibung", '
+                    '"gtd_state": "actionable|project_support|reference|someday", '
+                    '"sphere": "business|private|media", '
+                    '"doc_kind": "audio_voice", '
+                    '"entity_tag": "@ThemaOderSprecher", '
                     '"keywords": ["max", "6", "stichworte"], '
                     '"suggested_target_host_path": "exakter existierender Host-Pfad aus der Liste oben oder leer wenn unklar", '
                     '"confidence": 0.0}'
@@ -433,6 +447,69 @@ class HermesProfileModelClient:
             return {"ok": True, **res}
         except (urllib.error.URLError, OSError, ValueError) as exc:
             logger.warning("Audio analysis failed (%s): %s", slot.model, exc)
+            return {"ok": False, "error": str(exc)}
+
+    def classify_file_dossiers_batch(
+        self,
+        items: Sequence[dict[str, Any]],
+        *,
+        system_map_text: str = "",
+        few_shot_text: str = "",
+    ) -> dict[str, Any]:
+        """
+        Understand up to 8 files at once from their real content excerpts via the fast Hermes triage slot.
+        Returns {"ok": True, "model_used": ..., "results": {sha256: {...}}}.
+        """
+        slot = self._slots.get("triage")
+        if not slot or not slot.is_ready:
+            return {"ok": False, "error": "Kein Triage-Modell im Hermes-Profil konfiguriert/verbunden."}
+
+        compact_items = [
+            {
+                "id": str(it["sha256"]),
+                "file_name": str(it["file_name"]),
+                "category": str(it.get("media_category", "document")),
+                "excerpt": str(it.get("excerpt_text", ""))[:1100],
+            }
+            for it in items[:8]
+        ]
+
+        prompt_parts = [
+            "Du bist ein präziser Datei-Analyst (Understand-First, kein Raten!).",
+            "Analysiere jede Datei anhand ihres ECHTEN Inhaltsauszugs und vergib GTD-Status + 3 Facetten:",
+            "- gtd_state: actionable | project_support | reference | someday | trash_candidate",
+            "- sphere: business | private | it_system | media | shared",
+            "- doc_kind: invoice_receipt | data_export_csv | contract_legal | tax_authority | document_notes | archive_bundle | installer_binary | code_config",
+            "- entity_tag: z.B. @OpenRouter, @Finanzamt, @Telekom, @Projektname (oder leer)",
+            "WICHTIG: Niemals CSVs/Rechnungen/Dokumente in Bilder-/Medien-Ordner vorschlagen! Niemals allein wegen einer Jahreszahl zuordnen!",
+        ]
+        if few_shot_text:
+            prompt_parts.append(f"\nVom Benutzer gelernte Beispiele:\n{few_shot_text[:1200]}")
+        if system_map_text:
+            prompt_parts.append(f"\nVerfügbare Ziel-Laufwerke & Ordner:\n{system_map_text[:2000]}")
+        prompt_parts.append(
+            "\nDateien zur Inhaltsanalyse:\n"
+            + json.dumps(compact_items, ensure_ascii=False)
+            + '\n\nAntworte AUSSCHLIESSLICH als JSON-Objekt im Format:\n'
+            '{"files": {"<id>": {"summary_de": "...", "gtd_state": "...", "sphere": "...", '
+            '"doc_kind": "...", "entity_tag": "@...", "detected_date": "YYYY-MM-DD", '
+            '"keywords": ["..."], "suggested_target_host_path": "", "confidence": 0.85}}}'
+        )
+
+        try:
+            res = self._call_chat(
+                slot,
+                [{"role": "user", "content": "\n".join(prompt_parts)}],
+                max_tokens=1500,
+            )
+            files_map = res.get("files") if isinstance(res.get("files"), dict) else {}
+            return {
+                "ok": bool(files_map),
+                "model_used": res.get("model_used", slot.model),
+                "results": files_map,
+            }
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            logger.warning("Batch dossier classification failed (%s): %s", slot.model, exc)
             return {"ok": False, "error": str(exc)}
 
     def classify_text_to_map(

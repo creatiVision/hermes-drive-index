@@ -247,17 +247,25 @@ The Hermes Auto-Organizer Dashboard Plugin integrates seamlessly into the Hermes
 
 ---
 
-### 2. KISS v2 1-Page Organization Flow (Dynamic Multi-Drive + Multimodal AI)
+### 2. KISS v3 1-Page Organization Flow (Intent Gate · Understand-First GTD · Continuous Learning)
 
 The dashboard organizes your files in three clearly decoupled top-level areas (**🗂️ Dateiorganisation**, **☁️ Sync & Mirror**, **⚙️ System**):
 
-#### Zone 0 · Global Multi-Drive Concept (100% Dynamic Self-Discovery)
+#### Zone 0 & Gate 1 · Global Multi-Drive Concept & Structure-Intent Audit
 - **Zero Hardcoding**: Dynamically discovers all mounted drives, XDG user folders (`Downloads`, `Desktop`, etc.), Syncthing LAN folders, and active Hermes profile AI models (`config.yaml` Vision / Audio / Triage slots).
+- **Gate 1 — Question Existing Structure First**: Infers `FolderIntent`s (`Business | Privat | IT | Medien`, allowed/forbidden document kinds) and raises targeted 1-click clarification questions for ambiguous drives or cross-drive duplicate folders **before** sorting unlocks.
 - **Automatic Storage Roles (User-Overridable)**:
   - **`📥 Eingangs-Dumpzone`** (e.g. `Downloads`, `Schreibtisch`): Files and dropped folders (`MOVE_DIR`) are **never** stored in local subfolders of the dumpzone — they always route **out** to matching `TARGET_DRIVE`s.
   - **`🗄️ Ziel-Laufwerk`**: Structured drives whose Level-1 & Level-2 folders form the global destination catalog. Misplaced files can also route cross-drive (`🔀 Cross-Drive`).
   - **`🔒 Geschützt`**: Technical/agent workspaces excluded from automatic sorting.
-- **Cross-Drive KISS Logic Check**: Flags duplicate folder names across drives, symlink shortcuts, and sync policy mismatches before any move happens.
+
+#### Parallel Background Worker · Understand-First (`FileDossier`) & GTD Pre-Labeling
+- **Real Content Before Routing**: A pauseable, throttled background worker inspects actual file contents (PDF/DOCX text & tables, CSV columns/rows, ZIP/TAR contents without unpacking, and images/videos/audio via `ffmpeg` + Hermes Vision/Audio/Triage models), cached permanently by SHA-256 (+ optional lossless Linux `xattr` tags).
+- **GTD + 3-Facet Pre-Labels**: Filter any inbox by **`⚡ Zu erledigen`**, **`📂 Projektmaterial`**, **`📚 Referenz / Ablage`**, **`⏳ Irgendwann`**, or **`🗑️ Müll-Kandidat`**, combined with sphere (`💼 Business`, `🏠 Privat`, `🛠️ IT`, `🎬 Medien`), document kind, and `@Entity` tag. Unreadable/unanalyzed files are **never guessed from filenames**.
+
+#### Zone 1–3 · Guarded Routing (`FilingConstitution`) & Continuous Learning (`👎 Falsch / Korrigieren`)
+- **Hard Filing Constitution**: Blocks date-only matches (`2026` alone never routes a file), enforces Business/Private separation, and strictly forbids spreadsheets/invoices/code inside photo/video folders.
+- **Continuous Learning**: Click **`👎 Falsch / Korrigieren`** on any file row to pick the right folder/label, add a brief reason, and save a **Positive Rule**, a **`🚫 Nie-wieder` Negative Block**, and a **Few-Shot Feedback Example** — refreshing the plan immediately.
 
 #### Zone 1 · Arbeitsordner, 2-Stufen-Kaskade & Modus
 - **2-Stage Granularity Cascade**:

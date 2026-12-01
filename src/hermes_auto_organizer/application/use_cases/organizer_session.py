@@ -27,9 +27,13 @@ import re
 import shutil
 import sqlite3
 import time
+from dataclasses import replace
 from typing import Any, Sequence
 from uuid import UUID, uuid4
 
+from hermes_auto_organizer.application.use_cases.background_file_analyzer import BackgroundFileAnalyzer
+from hermes_auto_organizer.application.use_cases.learning_service import LearningService
+from hermes_auto_organizer.application.use_cases.structure_intent_service import StructureIntentService
 from hermes_auto_organizer.application.use_cases.sync_mirror_service import SyncMirrorService
 from hermes_auto_organizer.application.use_cases.system_concept_service import SystemConceptService
 from hermes_auto_organizer.domain.change_manifest import (
@@ -38,6 +42,23 @@ from hermes_auto_organizer.domain.change_manifest import (
     DriveConceptSummary,
     PlannedFileAction,
     TargetFolderGroup,
+)
+from hermes_auto_organizer.domain.file_dossier import (
+    DocumentKind,
+    FileDossier,
+    GtdState,
+    LifeSphere,
+    parse_enum_safe,
+)
+from hermes_auto_organizer.domain.folder_intent import (
+    FilingConstitution,
+    FolderIntent,
+)
+from hermes_auto_organizer.domain.learning_models import (
+    LearnedRule,
+    apply_learned_label_overrides,
+    evaluate_learned_routing_rules,
+    is_target_blocked_by_prefix,
 )
 from hermes_auto_organizer.domain.models import (
     ExecutionRecord,
@@ -192,6 +213,9 @@ class OrganizerSessionService:
         sync_mirror_service: SyncMirrorService | None = None,
         system_concept_service: SystemConceptService | None = None,
         multimodal_inspector: Any | None = None,
+        structure_intent_service: StructureIntentService | None = None,
+        background_analyzer: BackgroundFileAnalyzer | None = None,
+        learning_service: LearningService | None = None,
         profiler: RecursiveSubtreeProfiler | None = None,
         enforce_container_mounts: bool | None = None,
     ) -> None:
@@ -200,6 +224,9 @@ class OrganizerSessionService:
         self._sync_mirror = sync_mirror_service or SyncMirrorService()
         self._system_concept = system_concept_service
         self._multimodal_inspector = multimodal_inspector
+        self._structure_intent = structure_intent_service
+        self._background_analyzer = background_analyzer
+        self._learning = learning_service
         self._profiler = profiler or RecursiveSubtreeProfiler()
         self._enforce_mounts = (
             enforce_container_mounts
@@ -218,6 +245,18 @@ class OrganizerSessionService:
     def multimodal_inspector(self) -> Any | None:
         return self._multimodal_inspector
 
+    @property
+    def structure_intent_service(self) -> StructureIntentService:
+        return self._ensure_structure_intent()
+
+    @property
+    def background_analyzer(self) -> BackgroundFileAnalyzer | None:
+        return self._background_analyzer
+
+    @property
+    def learning_service(self) -> LearningService:
+        return self._ensure_learning()
+
     def _ensure_system_concept(self) -> SystemConceptService:
         if self._system_concept is None:
             self._system_concept = SystemConceptService(
@@ -225,6 +264,221 @@ class OrganizerSessionService:
                 sync_mirror_service=self._sync_mirror,
             )
         return self._system_concept
+
+    def _ensure_structure_intent(self) -> StructureIntentService:
+        if self._structure_intent is None:
+            self._structure_intent = StructureIntentService(db_path=self._db_path)
+        return self._structure_intent
+
+    def _ensure_learning(self) -> LearningService:
+        if self._learning is None:
+            self._learning = LearningService(db_path=self._db_path)
+        return self._learning
+
+    def _ensure_background_analyzer(self) -> BackgroundFileAnalyzer:
+        if self._background_analyzer is None:
+            sc = self._ensure_system_concept()
+            ls = self._ensure_learning()
+            self._background_analyzer = BackgroundFileAnalyzer(
+                db_path=self._db_path,
+                multimodal_inspector=self._multimodal_inspector,
+                system_map_provider=lambda: sc.build_global_map(),
+                few_shot_provider=lambda: ls.format_few_shot_summary(limit=8),
+            )
+        return self._background_analyzer
+
+    # ── KISS v3: Gate 1 (Structure & User-Intent), Background Analyzer & Learning ──
+
+    def get_intent_audit(self) -> dict[str, Any]:
+        """Return Gate-1 folder intents and open clarification questions before sorting."""
+        sc = self._ensure_system_concept()
+        models_info = (
+            self._multimodal_inspector.describe_active_models()
+            if self._multimodal_inspector is not None
+            else {}
+        )
+        smap = sc.build_global_map(active_hermes_models=models_info)
+        audit = self._ensure_structure_intent().build_intent_audit(smap)
+        audit.pop("intents_objects", None)
+        return {"ok": True, "intent_audit": audit, "system_map": smap.to_dict()}
+
+    def answer_intent_question(
+        self,
+        question_id: str,
+        chosen_option_id: str,
+        user_note_de: str = "",
+    ) -> dict[str, Any]:
+        sc = self._ensure_system_concept()
+        smap = sc.build_global_map()
+        return self._ensure_structure_intent().answer_question(
+            system_map=smap,
+            question_id=question_id,
+            chosen_option_id=chosen_option_id,
+            user_note_de=user_note_de,
+        )
+
+    def update_folder_intent(
+        self,
+        *,
+        host_path: str,
+        sphere: str,
+        purpose_de: str,
+        allowed_doc_kinds: Sequence[str] = (),
+        forbidden_doc_kinds: Sequence[str] = (),
+        is_deprecated_target: bool = False,
+    ) -> dict[str, Any]:
+        updated = self._ensure_structure_intent().update_folder_intent_manual(
+            host_path=host_path,
+            sphere=sphere,
+            purpose_de=purpose_de,
+            allowed_doc_kinds=allowed_doc_kinds,
+            forbidden_doc_kinds=forbidden_doc_kinds,
+            is_deprecated_target=is_deprecated_target,
+        )
+        return {"ok": True, "folder_intent": updated.to_dict()}
+
+    def set_intent_gate_unlocked(self, unlocked: bool = True) -> dict[str, Any]:
+        res = self._ensure_structure_intent().set_gate_unlocked(unlocked=unlocked)
+        audit_res = self.get_intent_audit()
+        return {**res, "intent_audit": audit_res["intent_audit"]}
+
+    def get_analyzer_status(self, folder_host_path: str | None = None) -> dict[str, Any]:
+        bg = self._ensure_background_analyzer()
+        return {"ok": True, "analyzer": bg.get_status(folder_host_path=folder_host_path)}
+
+    def control_analyzer(
+        self,
+        action: str,
+        *,
+        host_path: str | None = None,
+        write_xattr: bool | None = None,
+        max_sync_files: int = 16,
+    ) -> dict[str, Any]:
+        bg = self._ensure_background_analyzer()
+        if write_xattr is not None:
+            bg.set_write_xattr(write_xattr)
+        if action == "start":
+            status = bg.start()
+        elif action == "pause":
+            status = bg.pause()
+        elif action == "stop":
+            status = bg.stop()
+        elif action == "prioritize" and host_path:
+            status = bg.prioritize_folder(host_path)
+        elif action == "analyze_now" and host_path:
+            act_dir = self._to_active_path(host_path)
+            files = (
+                sorted(
+                    [p for p in act_dir.iterdir() if not p.is_symlink() and p.is_file() and not p.name.startswith(".")],
+                    key=lambda p: p.name.lower(),
+                )[: max(1, min(max_sync_files, 32))]
+                if act_dir.exists() and act_dir.is_dir()
+                else []
+            )
+            smap = self._ensure_system_concept().build_global_map()
+            fs_txt = self._ensure_learning().format_few_shot_summary(limit=8)
+            bg.analyze_files_sync(files, system_map=smap, few_shot_text=fs_txt, include_media=True)
+            status = bg.get_status(folder_host_path=host_path)
+        else:
+            status = bg.get_status(folder_host_path=host_path)
+        return {"ok": True, "analyzer": status}
+
+    def submit_feedback(
+        self,
+        *,
+        manifest_id: str | None = None,
+        action_id: str | None = None,
+        source_host_path: str | None = None,
+        wrong_target_host_path: str = "",
+        correct_target_host_path: str = "",
+        user_reason_de: str = "",
+        learn_positive_rule: bool = True,
+        learn_negative_block: bool = True,
+        corrected_gtd_state: str = "",
+        corrected_sphere: str = "",
+        corrected_doc_kind: str = "",
+        block_scope_host_path: str = "",
+    ) -> dict[str, Any]:
+        """
+        Handle '👎 Falsch / Korrigieren': update cached FileDossier labels if corrected,
+        persist learned positive/negative rules + Few-Shot event, and refresh the manifest!
+        """
+        manifest = self._manifest_cache.get(manifest_id) if manifest_id else None
+        act_obj: PlannedFileAction | None = None
+        if manifest and action_id:
+            act_obj = next((a for a in manifest.all_actions() if a.action_id == action_id), None)
+
+        src_hp = source_host_path or (act_obj.source_host_path if act_obj else "")
+        if not src_hp:
+            return {"ok": False, "error": "Keine Quelldatei für das Feedback angegeben."}
+
+        src_active = self._to_active_path(src_hp)
+        file_name = act_obj.file_name if act_obj else Path(src_hp).name
+        if act_obj and not wrong_target_host_path and act_obj.action_type != "LEAVE_UNCLEAR":
+            wrong_target_host_path = str(Path(act_obj.target_host_path).parent)
+
+        bg = self._ensure_background_analyzer()
+        dossier = bg.get_cached_dossier_for_path(src_active, src_hp) if src_active.exists() else None
+        if dossier is None and act_obj and act_obj.dossier:
+            dossier = FileDossier.from_dict(act_obj.dossier)
+        if dossier is None:
+            sha = compute_full_sha256(src_active) if src_active.exists() and src_active.is_file() else "0" * 64
+            dossier = FileDossier(
+                content_sha256=sha,
+                file_size=src_active.stat().st_size if src_active.exists() and src_active.is_file() else 0,
+                extension=Path(file_name).suffix.lower(),
+                understood=True,
+                analysis_source="user_feedback",
+                summary_de=user_reason_de.strip() or file_name,
+            )
+
+        # Immediately update the file's cached FileDossier if user corrected any label or target
+        if any([corrected_gtd_state, corrected_sphere, corrected_doc_kind]):
+            dossier = replace(
+                dossier,
+                understood=True,
+                gtd_state=parse_enum_safe(GtdState, corrected_gtd_state, dossier.gtd_state) if corrected_gtd_state else dossier.gtd_state,
+                sphere=parse_enum_safe(LifeSphere, corrected_sphere, dossier.sphere) if corrected_sphere else dossier.sphere,
+                doc_kind=parse_enum_safe(DocumentKind, corrected_doc_kind, dossier.doc_kind) if corrected_doc_kind else dossier.doc_kind,
+            )
+            bg.save_dossier(dossier, active_path=src_active if src_active.exists() else None, host_path=src_hp)
+
+        learn_res = self._ensure_learning().record_correction(
+            file_name=file_name,
+            dossier=dossier,
+            wrong_target_host_path=wrong_target_host_path,
+            correct_target_host_path=correct_target_host_path,
+            user_reason_de=user_reason_de,
+            learn_positive_rule=learn_positive_rule,
+            learn_negative_block=learn_negative_block,
+            corrected_gtd_state=corrected_gtd_state,
+            corrected_sphere=corrected_sphere,
+            corrected_doc_kind=corrected_doc_kind,
+            block_scope_host_path=block_scope_host_path,
+        )
+
+        refreshed: dict[str, Any] = {}
+        if manifest is not None:
+            gran = self._manifest_granularity.get(manifest.manifest_id, GranularityStage.STAGE_2_FINE_SUBTREE.value)
+            refreshed = self.evaluate_folder(manifest.root_host_path, granularity=gran)
+
+        return {
+            **learn_res,
+            "manifest": refreshed.get("manifest"),
+            "markdown": refreshed.get("markdown"),
+            "learning_overview": self._ensure_learning().get_learning_overview(),
+        }
+
+    def get_learning_overview(self) -> dict[str, Any]:
+        return self._ensure_learning().get_learning_overview()
+
+    def delete_learned_rule(self, rule_id: str) -> dict[str, Any]:
+        res = self._ensure_learning().delete_rule(rule_id)
+        return {**res, "learning_overview": self._ensure_learning().get_learning_overview()}
+
+    def delete_feedback_event(self, feedback_id: str) -> dict[str, Any]:
+        res = self._ensure_learning().delete_feedback(feedback_id)
+        return {**res, "learning_overview": self._ensure_learning().get_learning_overview()}
 
     def get_system_concept(self) -> dict[str, Any]:
         """Return the dynamically discovered holistic multi-drive map + active Hermes models."""
@@ -562,14 +816,183 @@ class OrganizerSessionService:
         self._save_trust_record(updated)
         return {"ok": True, "trust_record": updated.to_dict()}
 
+    def _route_file_via_dossier_and_constitution(
+        self,
+        *,
+        src_path: Path,
+        dossier: FileDossier,
+        intents_by_host: dict[str, FolderIntent],
+        local_folders: Sequence[FolderProfile],
+        source_drive_host: str,
+        drive_labels: dict[str, str],
+        is_dumpzone: bool,
+        granularity: GranularityStage,
+        learned_rules: Sequence[LearnedRule],
+        system_map: SystemOrganizationMap | None,
+    ) -> tuple[FileDossier, str | None, Path | None, float, str, bool, str, list[str]]:
+        """
+        Ansatz A — Guarded Understand-First Routing Pipeline:
+        1. Apply learned label overrides
+        2. Evaluate learned negative blocks + positive routing rules
+        3. Validate AI-suggested target against FilingConstitution & blocks
+        4. Score FileDossier against compatible FolderIntents (zero date-only or blind matches!)
+        """
+        extra_badges: list[str] = []
+        eff_dossier, lbl_rule_ids = apply_learned_label_overrides(dossier, src_path.name, learned_rules)
+        win_pos, blocked_prefixes, route_rule_ids = evaluate_learned_routing_rules(
+            eff_dossier, src_path.name, learned_rules
+        )
+        all_hit_ids = lbl_rule_ids + route_rule_ids
+        if all_hit_ids and self._learning is not None:
+            self._learning.increment_rule_hits(all_hit_ids)
+
+        if not eff_dossier.understood:
+            return eff_dossier, None, None, 0.0, eff_dossier.summary_de, False, "", extra_badges
+
+        src_drive_norm = source_drive_host.rstrip("/")
+
+        def _snap_coarse(cand_hp: str) -> str:
+            if granularity == GranularityStage.STAGE_1_COARSE_TOP and system_map is not None:
+                drv = system_map.find_drive_for_path(cand_hp)
+                if drv is not None:
+                    rel = cand_hp.rstrip("/")[len(drv.host_path.rstrip("/")) :].lstrip("/")
+                    seg = rel.split("/", 1)[0] if rel else ""
+                    if seg:
+                        return f"{drv.host_path.rstrip('/')}/{seg}"
+            return cand_hp
+
+        # Layer 1: Deterministic Learned Positive Rule
+        if win_pos is not None and win_pos.target_host_path:
+            pos_hp = _snap_coarse(win_pos.target_host_path)
+            pos_act = self._to_active_path(pos_hp)
+            if pos_act.exists() and pos_act.is_dir():
+                canon_pos = self._to_host_path(str(pos_act))
+                is_cross = is_dumpzone or not canon_pos.startswith(src_drive_norm + "/")
+                tgt_drv = system_map.find_drive_for_path(canon_pos) if system_map else None
+                drv_lbl = tgt_drv.label if tgt_drv else Path(canon_pos).name
+                extra_badges.append("🧠 Gelernte Regel")
+                return (
+                    eff_dossier,
+                    canon_pos,
+                    pos_act,
+                    0.96,
+                    f"🧠 Gelernte Regel: {win_pos.reason_de or canon_pos}",
+                    is_cross,
+                    drv_lbl,
+                    extra_badges,
+                )
+
+        # Layer 2: LLM-suggested target (ONLY if not blocked AND passes FilingConstitution!)
+        if eff_dossier.suggested_target_host_path:
+            sug_hp = _snap_coarse(eff_dossier.suggested_target_host_path)
+            if not is_target_blocked_by_prefix(sug_hp, blocked_prefixes):
+                if not (is_dumpzone and sug_hp.rstrip("/").startswith(src_drive_norm + "/")):
+                    sug_intent = intents_by_host.get(sug_hp)
+                    if sug_intent and sug_intent.redirect_to_host_path:
+                        sug_hp = _snap_coarse(sug_intent.redirect_to_host_path)
+                        sug_intent = intents_by_host.get(sug_hp)
+                    compat_ok = True
+                    if sug_intent is not None:
+                        compat_ok, _ = FilingConstitution.check_compatibility(eff_dossier, sug_intent)
+                    if compat_ok:
+                        sug_act = self._to_active_path(sug_hp)
+                        if sug_act.exists() and sug_act.is_dir():
+                            canon_sug = self._to_host_path(str(sug_act))
+                            is_cross = is_dumpzone or not canon_sug.startswith(src_drive_norm + "/")
+                            tgt_drv = system_map.find_drive_for_path(canon_sug) if system_map else None
+                            drv_lbl = tgt_drv.label if tgt_drv else Path(canon_sug).name
+                            mdl = eff_dossier.model_used or eff_dossier.analysis_source
+                            extra_badges.append(f"🤖 KI-geprüft ({mdl})")
+                            return (
+                                eff_dossier,
+                                canon_sug,
+                                sug_act,
+                                max(0.75, eff_dossier.confidence),
+                                f"Inhalt verstanden ({mdl}): {eff_dossier.summary_de}",
+                                is_cross,
+                                drv_lbl,
+                                extra_badges,
+                            )
+
+        # Layer 3: Score FileDossier against all eligible FolderIntents under FilingConstitution
+        candidate_intents: list[tuple[FolderIntent, str]] = []
+        seen_paths: set[str] = set()
+
+        for hp, fi in intents_by_host.items():
+            if fi.level == 0:
+                continue
+            if granularity == GranularityStage.STAGE_1_COARSE_TOP and fi.level != 1:
+                continue
+            eff_hp = fi.redirect_to_host_path if (fi.is_deprecated_target and fi.redirect_to_host_path) else hp
+            eff_fi = intents_by_host.get(eff_hp, fi)
+            if eff_fi.is_deprecated_target or eff_hp in seen_paths:
+                continue
+            if is_dumpzone and eff_hp.rstrip("/").startswith(src_drive_norm + "/"):
+                continue
+            if is_target_blocked_by_prefix(eff_hp, blocked_prefixes):
+                continue
+            seen_paths.add(eff_hp)
+            parent_name = Path(eff_hp).parent.name
+            candidate_intents.append((eff_fi, parent_name))
+
+        if not is_dumpzone:
+            for lf in local_folders:
+                lhp = self._to_host_path(lf.path)
+                if lhp in seen_paths or is_target_blocked_by_prefix(lhp, blocked_prefixes):
+                    continue
+                seen_paths.add(lhp)
+                local_fi = FolderIntent(
+                    host_path=lhp,
+                    drive_host_path=src_drive_norm,
+                    name=lf.name,
+                    level=max(1, lf.depth),
+                    purpose_de=f"Lokaler Unterordner '{lf.name}'",
+                    sphere=eff_dossier.sphere,
+                )
+                candidate_intents.append((local_fi, Path(lf.path).parent.name))
+
+        best_fi: FolderIntent | None = None
+        best_score = 0.0
+        best_reason = ""
+        for fi, parent_nm in candidate_intents:
+            sc, rsn = FilingConstitution.score_dossier_against_intent(
+                eff_dossier,
+                fi,
+                file_name=src_path.name,
+                parent_folder_name=parent_nm,
+            )
+            if sc > 0 and not is_dumpzone and fi.drive_host_path.rstrip("/") == src_drive_norm:
+                sc = min(0.98, round(sc + 0.05, 3))
+            if sc > best_score:
+                best_score = sc
+                best_fi = fi
+                best_reason = rsn
+
+        if best_fi is None or best_score < 0.62:
+            msg = f"Inhalt verstanden ({eff_dossier.summary_de}), aber kein passender regelkonformer Zielordner (≥62%) gefunden."
+            return eff_dossier, None, None, best_score, msg, False, "", extra_badges
+
+        act_target = self._to_active_path(best_fi.host_path)
+        if not act_target.exists() or not act_target.is_dir():
+            return eff_dossier, None, None, 0.0, "Zielordner existiert physisch nicht.", False, "", extra_badges
+
+        is_cross = is_dumpzone or (best_fi.drive_host_path.rstrip("/") != src_drive_norm)
+        drv_lbl = drive_labels.get(best_fi.drive_host_path, Path(best_fi.drive_host_path).name)
+        if eff_dossier.model_used:
+            extra_badges.append(f"🤖 KI-Dossier ({eff_dossier.model_used})")
+        reason_out = f"Inhalts-Dossier: {eff_dossier.summary_de} → {best_reason}"
+        return eff_dossier, best_fi.host_path, act_target, best_score, reason_out, is_cross, drv_lbl, extra_badges
+
     def evaluate_folder(
         self,
         host_path: str,
         *,
         granularity: str = GranularityStage.STAGE_2_FINE_SUBTREE.value,
         apply_logic_fixes: Sequence[str] | None = None,
+        require_intent_gate: bool = False,
+        gtd_filter: str | None = None,
     ) -> dict[str, Any]:
-        """Step 1+2: Load global multi-drive context, run KISS Logic Check, and build transparent ChangeManifest."""
+        """Step 1+2: Enforce Gate 1 if requested, understand file dossiers, and build guarded ChangeManifest."""
         if not host_path or not host_path.strip():
             return {"ok": False, "error": "Bitte einen gültigen Host-Ordnerpfad angeben."}
 
@@ -594,6 +1017,9 @@ class OrganizerSessionService:
         # Load Global Multi-Drive Organization Map when configured (always in context!)
         system_map: SystemOrganizationMap | None = None
         source_drive: DiscoveredDrive | None = None
+        intent_audit_public: dict[str, Any] | None = None
+        intents_by_host: dict[str, FolderIntent] = {}
+
         if self._system_concept is not None:
             models_info = (
                 self._multimodal_inspector.describe_active_models()
@@ -602,6 +1028,28 @@ class OrganizerSessionService:
             )
             system_map = self._system_concept.build_global_map(active_hermes_models=models_info)
             source_drive = system_map.find_drive_for_path(canonical_host)
+
+            audit_full = self._ensure_structure_intent().build_intent_audit(system_map)
+            intents_by_host = audit_full.pop("intents_objects", {})
+            intent_audit_public = audit_full
+
+            # HARD GATE 1: Block sorting until ambiguous folder intents are clarified (while starting BG analysis!)
+            if require_intent_gate and not audit_full["is_ready_for_sorting"]:
+                if self._background_analyzer is not None:
+                    self._background_analyzer.prioritize_folder(canonical_host)
+                return {
+                    "ok": True,
+                    "gate_blocked": True,
+                    "root_host_path": canonical_host,
+                    "intent_audit": intent_audit_public,
+                    "analyzer_status": (
+                        self._background_analyzer.get_status(folder_host_path=canonical_host)
+                        if self._background_analyzer is not None
+                        else None
+                    ),
+                    "system_map": system_map.to_dict(),
+                    "manifest": None,
+                }
 
         is_dumpzone = bool(source_drive and source_drive.role == StorageRole.DUMPZONE)
 
@@ -682,6 +1130,34 @@ class OrganizerSessionService:
                 granularity=stage,
             )
 
+        # KISS v3: Pre-warm fast non-media FileDossiers & load active learned rules when analyzer is configured
+        use_dossier_mode = self._background_analyzer is not None
+        learned_rules: list[LearnedRule] = (
+            self._ensure_learning().list_rules(active_only=True) if (use_dossier_mode or self._learning is not None) else []
+        )
+        if use_dossier_mode and self._background_analyzer is not None:
+            uncached_files = [
+                p
+                for p in loose_files
+                if self._to_host_path(str(p)) not in pinned_set
+                and self._background_analyzer.get_cached_dossier_for_path(p, self._to_host_path(str(p))) is None
+            ]
+            if uncached_files:
+                fs_txt = self._ensure_learning().format_few_shot_summary(limit=8)
+                self._background_analyzer.analyze_files_sync(
+                    uncached_files[:16],
+                    system_map=system_map,
+                    few_shot_text=fs_txt,
+                    include_media=False,
+                )
+                # If heavy media or >16 files remain unanalyzed, enqueue folder in throttled BG worker!
+                still_pending = any(
+                    self._background_analyzer.get_cached_dossier_for_path(p, self._to_host_path(str(p))) is None
+                    for p in uncached_files
+                )
+                if still_pending:
+                    self._background_analyzer.prioritize_folder(canonical_host)
+
         for src_path in loose_files:
             src_host = self._to_host_path(str(src_path))
             if src_host in pinned_set:
@@ -689,13 +1165,7 @@ class OrganizerSessionService:
 
             size_bytes = src_path.stat().st_size
             file_badges = list(root_sync_badges)
-
-            # Check cached multimodal AI inspection first (instant, zero API cost!)
-            cached_mm = (
-                self._multimodal_inspector.get_cached_for_file(src_path)
-                if self._multimodal_inspector is not None
-                else None
-            )
+            dossier_dict_out: dict[str, Any] | None = None
 
             target_dir_host: str | None = None
             target_dir_active: Path | None = None
@@ -704,70 +1174,151 @@ class OrganizerSessionService:
             is_cross_drive = False
             cross_drive_label = ""
 
-            if cached_mm and cached_mm.get("suggested_target_host_path"):
-                cand_host = cached_mm["suggested_target_host_path"]
-                if stage == GranularityStage.STAGE_1_COARSE_TOP and system_map is not None:
-                    # Snap Level-2/3 AI suggestion to its Level-1 top folder in Stage 1 Coarse mode
-                    tgt_drv = system_map.find_drive_for_path(cand_host)
-                    if tgt_drv is not None:
-                        rel_cand = cand_host.rstrip("/")[len(tgt_drv.host_path.rstrip("/")) :].lstrip("/")
-                        first_seg = rel_cand.split("/", 1)[0] if rel_cand else ""
-                        if first_seg:
-                            cand_host = f"{tgt_drv.host_path.rstrip('/')}/{first_seg}"
-                cand_active = self._to_active_path(cand_host)
-                if cand_active.exists() and cand_active.is_dir():
-                    target_dir_host = self._to_host_path(str(cand_active))
-                    target_dir_active = cand_active
-                    confidence = float(cached_mm.get("confidence", 0.88))
-                    model_tag = cached_mm.get("model_used", "Hermes-KI")
-                    reason = f"🤖 KI-Inhaltsprüfung ({model_tag}): {cached_mm.get('summary_de', 'Inhalt erkannt')}"
-                    file_badges.append(f"🤖 KI-geprüft ({model_tag})")
-                    if source_drive and not target_dir_host.startswith(source_drive.host_path.rstrip("/") + "/"):
-                        is_cross_drive = True
-                        tgt_drv = system_map.find_drive_for_path(target_dir_host) if system_map else None
-                        cross_drive_label = tgt_drv.label if tgt_drv else target_dir_host
-            elif cached_mm and (cached_mm.get("summary_de") or cached_mm.get("keywords")):
-                model_tag = cached_mm.get("model_used", "Hermes-KI")
-                file_badges.append(f"🤖 KI-geprüft ({model_tag})")
-
-            if target_dir_active is None:
-                if global_sigs:
-                    # Global multi-drive matcher (ALWAYS has all TARGET_DRIVEs in context!)
-                    target_dir_host, target_dir_active, confidence, reason, is_cross_drive, cross_drive_label = (
-                        self._match_with_global_context(
-                            src_path=src_path,
-                            local_folders=(),
-                            global_sigs=global_sigs,
-                            source_drive_host=source_drive.host_path if source_drive else canonical_host,
-                            drive_labels=drive_labels_by_host,
-                            is_dumpzone=is_dumpzone,
-                            granularity=stage,
-                            allow_content_read=time.monotonic() < content_deadline,
-                            extra_keywords=cached_mm.get("keywords", ()) if cached_mm else (),
-                            extra_summary=cached_mm.get("summary_de", "") if cached_mm else "",
-                            precomputed_candidates=precomputed_global_candidates,
+            if use_dossier_mode and self._background_analyzer is not None:
+                raw_dossier = self._background_analyzer.get_cached_dossier_for_path(src_path, src_host)
+                if raw_dossier is None:
+                    # Also bridge cached MultimodalMediaInspector entries if already inspected
+                    cached_mm_bridge = (
+                        self._multimodal_inspector.get_cached_for_file(src_path)
+                        if self._multimodal_inspector is not None
+                        else None
+                    )
+                    if cached_mm_bridge and cached_mm_bridge.get("summary_de"):
+                        raw_dossier = FileDossier(
+                            content_sha256=str(cached_mm_bridge.get("content_sha256") or ""),
+                            file_size=size_bytes,
+                            extension=src_path.suffix.lower(),
+                            understood=True,
+                            analysis_source="multimodal_cache",
+                            summary_de=str(cached_mm_bridge.get("summary_de", "")),
+                            gtd_state=GtdState.REFERENCE,
+                            sphere=LifeSphere.MEDIA if cached_mm_bridge.get("media_kind") in {"image", "video", "audio"} else LifeSphere.UNKNOWN,
+                            doc_kind=(
+                                DocumentKind.PHOTO_GRAPHIC
+                                if cached_mm_bridge.get("media_kind") == "image"
+                                else (
+                                    DocumentKind.VIDEO_MEDIA
+                                    if cached_mm_bridge.get("media_kind") == "video"
+                                    else DocumentKind.DOCUMENT_NOTES
+                                )
+                            ),
+                            keywords=tuple(str(k) for k in (cached_mm_bridge.get("keywords") or ())),
+                            suggested_target_host_path=str(cached_mm_bridge.get("suggested_target_host_path") or ""),
+                            confidence=float(cached_mm_bridge.get("confidence") or 0.85),
+                            model_used=str(cached_mm_bridge.get("model_used") or ""),
                         )
-                    )
-                elif tree_mode == "EXISTING_TREE_INBOX":
-                    local_pool = (
-                        [f for f in all_subdirs if (f.depth - profile.depth) == 1]
-                        if stage == GranularityStage.STAGE_1_COARSE_TOP
-                        else all_subdirs
-                    )
-                    target_dir_active, confidence, reason = self._match_file_to_existing_tree(
-                        src_path=src_path,
-                        candidate_folders=local_pool,
-                        allow_content_read=time.monotonic() < content_deadline,
-                    )
-                    if target_dir_active is not None:
-                        target_dir_host = self._to_host_path(str(target_dir_active))
-                else:
-                    target_dir_active, confidence, reason = self._match_file_in_flat_dumpzone(
-                        src_path=src_path,
-                        root_active=active_path,
-                    )
-                    if target_dir_active is not None:
-                        target_dir_host = self._to_host_path(str(target_dir_active))
+                    else:
+                        raw_dossier = FileDossier(
+                            content_sha256="",
+                            file_size=size_bytes,
+                            extension=src_path.suffix.lower(),
+                            understood=False,
+                            analysis_source="pending_background",
+                            summary_de="Wartet auf Inhaltsanalyse im Hintergrund-Prozess (kein Dateinamen-Raten).",
+                            gtd_state=GtdState.UNANALYZED,
+                        )
+
+                local_pool_for_dossier = [] if is_dumpzone else all_subdirs
+                if stage == GranularityStage.STAGE_1_COARSE_TOP and local_pool_for_dossier:
+                    local_pool_for_dossier = [f for f in local_pool_for_dossier if (f.depth - profile.depth) == 1]
+
+                (
+                    eff_dossier,
+                    target_dir_host,
+                    target_dir_active,
+                    confidence,
+                    reason,
+                    is_cross_drive,
+                    cross_drive_label,
+                    extra_dos_badges,
+                ) = self._route_file_via_dossier_and_constitution(
+                    src_path=src_path,
+                    dossier=raw_dossier,
+                    intents_by_host=intents_by_host,
+                    local_folders=local_pool_for_dossier,
+                    source_drive_host=source_drive.host_path if source_drive else canonical_host,
+                    drive_labels=drive_labels_by_host,
+                    is_dumpzone=is_dumpzone,
+                    granularity=stage,
+                    learned_rules=learned_rules,
+                    system_map=system_map,
+                )
+
+                if gtd_filter and gtd_filter != "all" and eff_dossier.gtd_state.value != gtd_filter:
+                    continue
+
+                dossier_dict_out = eff_dossier.to_dict()
+                file_badges = [*eff_dossier.format_badges_de(), *extra_dos_badges, *file_badges]
+            else:
+                # Legacy / fallback mode when BackgroundFileAnalyzer is not configured
+                cached_mm = (
+                    self._multimodal_inspector.get_cached_for_file(src_path)
+                    if self._multimodal_inspector is not None
+                    else None
+                )
+
+                if cached_mm and cached_mm.get("suggested_target_host_path"):
+                    cand_host = cached_mm["suggested_target_host_path"]
+                    if stage == GranularityStage.STAGE_1_COARSE_TOP and system_map is not None:
+                        tgt_drv = system_map.find_drive_for_path(cand_host)
+                        if tgt_drv is not None:
+                            rel_cand = cand_host.rstrip("/")[len(tgt_drv.host_path.rstrip("/")) :].lstrip("/")
+                            first_seg = rel_cand.split("/", 1)[0] if rel_cand else ""
+                            if first_seg:
+                                cand_host = f"{tgt_drv.host_path.rstrip('/')}/{first_seg}"
+                    cand_active = self._to_active_path(cand_host)
+                    if cand_active.exists() and cand_active.is_dir():
+                        target_dir_host = self._to_host_path(str(cand_active))
+                        target_dir_active = cand_active
+                        confidence = float(cached_mm.get("confidence", 0.88))
+                        model_tag = cached_mm.get("model_used", "Hermes-KI")
+                        reason = f"🤖 KI-Inhaltsprüfung ({model_tag}): {cached_mm.get('summary_de', 'Inhalt erkannt')}"
+                        file_badges.append(f"🤖 KI-geprüft ({model_tag})")
+                        if source_drive and not target_dir_host.startswith(source_drive.host_path.rstrip("/") + "/"):
+                            is_cross_drive = True
+                            tgt_drv = system_map.find_drive_for_path(target_dir_host) if system_map else None
+                            cross_drive_label = tgt_drv.label if tgt_drv else target_dir_host
+                elif cached_mm and (cached_mm.get("summary_de") or cached_mm.get("keywords")):
+                    model_tag = cached_mm.get("model_used", "Hermes-KI")
+                    file_badges.append(f"🤖 KI-geprüft ({model_tag})")
+
+                if target_dir_active is None:
+                    if global_sigs:
+                        target_dir_host, target_dir_active, confidence, reason, is_cross_drive, cross_drive_label = (
+                            self._match_with_global_context(
+                                src_path=src_path,
+                                local_folders=(),
+                                global_sigs=global_sigs,
+                                source_drive_host=source_drive.host_path if source_drive else canonical_host,
+                                drive_labels=drive_labels_by_host,
+                                is_dumpzone=is_dumpzone,
+                                granularity=stage,
+                                allow_content_read=time.monotonic() < content_deadline,
+                                extra_keywords=cached_mm.get("keywords", ()) if cached_mm else (),
+                                extra_summary=cached_mm.get("summary_de", "") if cached_mm else "",
+                                precomputed_candidates=precomputed_global_candidates,
+                            )
+                        )
+                    elif tree_mode == "EXISTING_TREE_INBOX":
+                        local_pool = (
+                            [f for f in all_subdirs if (f.depth - profile.depth) == 1]
+                            if stage == GranularityStage.STAGE_1_COARSE_TOP
+                            else all_subdirs
+                        )
+                        target_dir_active, confidence, reason = self._match_file_to_existing_tree(
+                            src_path=src_path,
+                            candidate_folders=local_pool,
+                            allow_content_read=time.monotonic() < content_deadline,
+                        )
+                        if target_dir_active is not None:
+                            target_dir_host = self._to_host_path(str(target_dir_active))
+                    else:
+                        target_dir_active, confidence, reason = self._match_file_in_flat_dumpzone(
+                            src_path=src_path,
+                            root_active=active_path,
+                        )
+                        if target_dir_active is not None:
+                            target_dir_host = self._to_host_path(str(target_dir_active))
 
             if is_cross_drive and cross_drive_label:
                 file_badges.append(f"🔀 Cross-Drive → {cross_drive_label}")
@@ -789,6 +1340,7 @@ class OrganizerSessionService:
                         reason_de=reason,
                         badges=tuple(dict.fromkeys(file_badges)),
                         selected_by_default=False,
+                        dossier=dossier_dict_out,
                     )
                 )
                 continue
@@ -817,6 +1369,7 @@ class OrganizerSessionService:
                     reason_de=reason,
                     badges=tuple(dict.fromkeys(file_badges)),
                     selected_by_default=True,
+                    dossier=dossier_dict_out,
                 )
             )
 
@@ -941,10 +1494,22 @@ class OrganizerSessionService:
 
         return {
             "ok": True,
+            "gate_blocked": False,
             "manifest": manifest.to_dict(),
             "markdown": manifest.to_markdown(),
             "trust_record": trust.to_dict(),
             "system_map": system_map.to_dict() if system_map else None,
+            "intent_audit": intent_audit_public,
+            "analyzer_status": (
+                self._background_analyzer.get_status(folder_host_path=canonical_host)
+                if self._background_analyzer is not None
+                else None
+            ),
+            "learning_overview": (
+                self._learning.get_learning_overview()
+                if (use_dossier_mode or self._learning is not None)
+                else None
+            ),
         }
 
     def _append_structure_fix_actions(

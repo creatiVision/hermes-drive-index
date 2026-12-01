@@ -59,10 +59,11 @@ class PlannedFileAction:
     selected_by_default: bool = True
     is_pinned: bool = False
     is_structure_fix: bool = False
+    dossier: dict[str, Any] | None = None
 
     def to_public_dict(self) -> dict[str, Any]:
         """Serialize for UI/API using full host-system paths only (never container paths)."""
-        return {
+        out: dict[str, Any] = {
             "action_id": self.action_id,
             "action_type": self.action_type,
             "file_name": self.file_name,
@@ -77,6 +78,9 @@ class PlannedFileAction:
             "is_pinned": self.is_pinned,
             "is_structure_fix": self.is_structure_fix,
         }
+        if self.dossier is not None:
+            out["dossier"] = self.dossier
+        return out
 
 
 @dataclass(frozen=True, slots=True)
